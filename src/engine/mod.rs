@@ -8,7 +8,7 @@ mod tests;
 mod up;
 mod work;
 
-pub use down::{Get, GetKind};
+pub use down::{Get, GetKind, ReadError};
 pub use list::Restore;
 pub use work::Work;
 
@@ -572,6 +572,40 @@ impl Engine {
             }
         }
         self.stop_unwanted();
+    }
+
+    /// Deleted in the mounted folder. What was there only for a moment, as
+    /// programs do while saving, isn't worth keeping.
+    pub fn remove_file(&self, id: Id) {
+        let brief = self.look(|ix| ix.get(id).is_some_and(|i| !i.is_up() && now() - i.added < 120_000));
+        if brief { self.purge(&[id]) } else { self.trash(&[id]) }
+    }
+
+    /// An empty folder is deleted, as the last step of deleting all in it.
+    /// What was in it goes with it, so that it's one thing in the trash.
+    pub fn remove_folder(&self, id: Id) {
+        let lately = now() - 600_000;
+        let inside: Vec<Id> = self.look(|ix| ix.trash().filter(|i| i.parent == id && i.trashed > lately).map(|i| i.id).collect());
+        if inside.is_empty() {
+            return self.purge(&[id]);
+        }
+        let mut c = self.change();
+        for i in inside {
+            c.st.index.edit(i, true, |i| i.trashed = 0);
+        }
+        c.st.index.edit(id, true, |i| i.trashed = now());
+    }
+
+    /// Bytes of all files, and what's free on this computer's disk.
+    pub fn used(&self) -> u64 {
+        self.look(|ix| ix.all().map(Item::size).sum())
+    }
+    pub fn disk_free(&self) -> u64 {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(p) = std::ffi::CString::new(self.dir.as_os_str().as_bytes()) else { return 0 };
+        // SAFETY: a plain struct of numbers, filled by the call.
+        let mut v: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(p.as_ptr(), &mut v) } != 0 { 0 } else { v.f_bavail as u64 * v.f_frsize as u64 }
     }
 
     pub fn restore_items(&self, ids: &[Id]) {

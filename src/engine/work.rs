@@ -242,7 +242,11 @@ impl Engine {
         if a.is_dir() || b.is_dir() {
             return false;
         }
-        if self.works.lock().contains_key(&from) {
+        let open = {
+            let w = self.works.lock();
+            w.contains_key(&from) || w.contains_key(&over)
+        };
+        if open {
             let (parent, name) = (b.parent, b.name.clone());
             drop(c);
             self.purge(&[over]);

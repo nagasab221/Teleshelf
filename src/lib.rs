@@ -6,6 +6,8 @@ pub mod fake;
 pub mod index;
 pub mod media;
 pub mod model;
+#[cfg(target_os = "linux")]
+pub mod mount;
 pub mod remote;
 pub mod tg;
 
