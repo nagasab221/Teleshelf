@@ -1265,3 +1265,59 @@ async fn files_from_other_chats_can_be_sealed() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(b.e.is_open(id) && w.fake.ids().contains(&m));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn other_programs_get_a_copy_where_theres_no_folder() {
+    let w = world();
+    let a = pc(&w.fake, &w.key);
+    let (p, bytes) = w.file("Report.pdf", 2 * BLOCK_PLAIN + 5);
+    a.e.add_path(Id::ROOT, &p);
+    a.e.go_up.notify_waiters();
+    a.all_up().await;
+    let odd = a.e.add_bytes(Id::ROOT, "..\\..\\a:b?.txt", b"odd").unwrap();
+    a.all_up().await;
+    without(&[&p]);
+    let ids = [a.e.look(|ix| ix.find("Report.pdf")).unwrap(), odd];
+    a.e.free_space(&ids);
+    let dir = a.dir.path().join("open");
+    let one = a.e.hand_out(ids[0], dir.clone()).await.unwrap();
+    assert_eq!((one.file_name().unwrap().to_str().unwrap(), std::fs::read(&one).unwrap()), ("Report.pdf", bytes));
+    // Nobody should work on it in vain.
+    assert!(std::fs::metadata(&one).unwrap().permissions().readonly());
+    let two = a.e.hand_out(ids[1], dir.clone()).await.unwrap();
+    assert_eq!(std::fs::read(&two).unwrap(), b"odd");
+    assert_eq!(two.parent().unwrap().parent().unwrap(), dir, "whatever it's called, it stays in there");
+    assert!(!one.exists(), "the one before is gone");
+}
+
+/// Names come from other people, too. None may lead out of the folder that was
+/// chosen, on any system.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn saved_copies_stay_in_their_folder() {
+    let w = world();
+    let a = pc(&w.fake, &w.key);
+    let names = ["..\\..\\up.bat", "C:\\Windows\\x", "a:hidden", "nul", "CON.txt", "end.", "same.txt", "SAME.txt"];
+    let dir = a.e.new_folder(Id::ROOT, "..\\out").unwrap();
+    for n in names {
+        a.e.add_bytes(dir, n, n.as_bytes()).unwrap();
+    }
+    a.all_up().await;
+    let to = w.files.path().join("deep/er/chosen");
+    std::fs::create_dir_all(&to).unwrap();
+    a.e.save_copies(&[dir], &to);
+    until("saving", || a.e.transfers().is_empty()).await;
+    let mut got = vec![];
+    let mut left = vec![w.files.path().to_path_buf()];
+    while let Some(d) = left.pop() {
+        for f in std::fs::read_dir(d).unwrap() {
+            let f = f.unwrap();
+            if f.file_type().unwrap().is_dir() { left.push(f.path()) } else { got.push((f.path(), std::fs::read_to_string(f.path()).unwrap())) }
+        }
+    }
+    assert!(got.iter().all(|(p, _)| p.starts_with(&to)), "{got:?}");
+    let mut words: Vec<&str> = got.iter().map(|g| g.1.as_str()).collect();
+    let mut want = names.to_vec();
+    words.sort();
+    want.sort();
+    assert_eq!(words, want, "all of them, and none over another");
+}

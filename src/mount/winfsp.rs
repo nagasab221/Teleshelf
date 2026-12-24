@@ -27,6 +27,11 @@ pub const MISSING: &str = "The folder needs WinFsp, a small free program. Instal
 
 /// Whether there can be a folder at all.
 pub fn there() -> bool {
+    // To see how it is without.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("TELESHELF_NO_WINFSP").is_some() {
+        return false;
+    }
     init().is_ok()
 }
 
@@ -49,7 +54,9 @@ impl Mount {
     /// Shows the shelf at `at`. If there's something in that folder already,
     /// it's moved aside; the second value says where to.
     pub fn new(engine: Arc<Engine>, at: &Path) -> io::Result<(Mount, Option<PathBuf>)> {
-        init().map_err(|_| io::Error::other(MISSING))?;
+        if !there() {
+            return Err(io::Error::other(MISSING));
+        }
         // Windows makes the folder itself, and takes it away again, even after
         // a crash. Until then there must be none, so while Teleshelf isn't
         // running, nobody can save something there that goes nowhere.

@@ -14,7 +14,7 @@ use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Storage::FileSystem::*;
-use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Pipes::*;
 use windows_sys::Win32::System::Registry::*;
@@ -24,6 +24,7 @@ use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const FILE_MANAGER: &str = "Explorer";
+pub const SHOW_IN: &str = "Show in Explorer";
 pub const PANEL: &str = "taskbar";
 pub const NO_MPV: &str = "To play videos here, put libmpv-2.dll beside teleshelf.exe. Until then they open with another program.";
 
@@ -330,11 +331,13 @@ const AFTER: &str = "TELESHELF_AFTER";
 
 /// Before anything else: what the system wants to know about the program.
 pub fn begin() {
-    // SAFETY: before any other thread starts, and with a text that ends.
+    // Started from a terminal, it can say something there. Not if someone
+    // else is listening already.
+    // SAFETY: plain calls, before any other thread starts.
     unsafe {
-        // Started from a terminal, it can say something there.
-        AttachConsole(ATTACH_PARENT_PROCESS);
-        SetCurrentProcessExplicitAppUserModelID(wide("Teleshelf").as_ptr());
+        if GetStdHandle(STD_OUTPUT_HANDLE).is_null() {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
     }
     // Comes in the place of one that's about to end.
     if let Some(id) = std::env::var(AFTER).ok().and_then(|s| s.parse().ok()) {
@@ -546,6 +549,122 @@ pub fn set_autostart(on: bool) {
     if let Ok(exe) = std::env::current_exe() {
         let _ = k.set("Teleshelf", &format!("\"{}\" --hidden", exe.display()));
     }
+}
+
+// ---- installing: this file is its own installer ----
+
+const UNINSTALL: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Teleshelf";
+
+/// Whether it was handed on as an installer: its name says so.
+pub fn is_installer() -> bool {
+    std::env::current_exe().ok().and_then(|p| Some(p.file_stem()?.to_string_lossy().to_lowercase().contains("setup"))).unwrap_or(false)
+}
+
+/// Says something without a window of our own. With `ask`, whether they agree.
+pub fn say(words: &str, ask: bool) -> bool {
+    // SAFETY: texts that end.
+    unsafe { MessageBoxW(null_mut(), wide(words).as_ptr(), wide("Teleshelf").as_ptr(), MB_SETFOREGROUND | if ask { MB_OKCANCEL | MB_ICONQUESTION } else { MB_OK | MB_ICONINFORMATION }) == IDOK }
+}
+
+fn shortcut() -> PathBuf {
+    known("APPDATA", "AppData\\Roaming").join("Microsoft\\Windows\\Start Menu\\Programs\\Teleshelf.lnk")
+}
+
+/// Lets a running one finish its work, and waits until its file is free.
+fn stop(exe: &Path) {
+    if tell("", b"quit") {
+        let began = Instant::now();
+        while exe.exists() && File::options().write(true).open(exe).is_err() && began.elapsed() < Duration::from_secs(25) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+}
+
+/// What earlier updates left, as a program that runs can't be deleted.
+pub fn sweep() {
+    let Some(dir) = installed().and_then(|p| Some(p.parent()?.to_path_buf())) else { return };
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if f.file_name().to_string_lossy().starts_with("teleshelf-old-") {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+}
+
+/// Puts this file in its place, for this user only. An update leaves the one
+/// that's running alone: it starts again by itself.
+pub fn install(update: bool) -> io::Result<PathBuf> {
+    let (from, to) = (std::env::current_exe()?, installed().ok_or(io::ErrorKind::NotFound)?);
+    let dir = to.parent().expect("it's in a folder");
+    std::fs::create_dir_all(dir)?;
+    if !update {
+        stop(&to);
+    }
+    sweep();
+    if from != to {
+        let new = dir.join("teleshelf-new.exe");
+        std::fs::copy(&from, &new)?;
+        // What came from the internet asks each time it's started. This one
+        // was agreed to.
+        let _ = std::fs::remove_file(dir.join("teleshelf-new.exe:Zone.Identifier"));
+        // One that runs can be renamed, but not replaced.
+        let old = dir.join(format!("teleshelf-old-{}.exe", std::process::id()));
+        let had = to.exists();
+        if had {
+            std::fs::rename(&to, &old)?;
+        }
+        if let Err(e) = std::fs::rename(&new, &to) {
+            if had {
+                let _ = std::fs::rename(&old, &to);
+            }
+            return Err(e);
+        }
+        let _ = std::fs::remove_file(old);
+    }
+    // Windows' own way to make a shortcut. The paths go beside the words, so
+    // that nothing in them can be taken for a command.
+    let link = shortcut();
+    if let Some(d) = link.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let _ = quiet("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:TS_LINK); $s.TargetPath = $env:TS_EXE; $s.WorkingDirectory = $env:TS_DIR; $s.Description = 'Your files, encrypted, in your own private Telegram channel'; $s.Save()"]).env("TS_LINK", &link).env("TS_EXE", &to).env("TS_DIR", dir).output();
+    let k = Key::make(UNINSTALL)?;
+    let exe = to.display();
+    k.set("DisplayName", "Teleshelf")?;
+    k.set("DisplayVersion", env!("CARGO_PKG_VERSION"))?;
+    k.set("Publisher", "Teleshelf")?;
+    k.set("DisplayIcon", &format!("{exe},0"))?;
+    k.set("InstallLocation", &dir.display().to_string())?;
+    k.set("URLInfoAbout", env!("CARGO_PKG_REPOSITORY"))?;
+    k.set("UninstallString", &format!("\"{exe}\" --remove"))?;
+    k.set_number("EstimatedSize", (std::fs::metadata(&to)?.len() / 1024) as u32)?;
+    k.set_number("NoModify", 1)?;
+    k.set_number("NoRepair", 1)?;
+    Ok(to)
+}
+
+/// Takes it off again. The shelf's own files stay as they are.
+pub fn remove() -> io::Result<()> {
+    let to = installed().ok_or(io::ErrorKind::NotFound)?;
+    stop(&to);
+    set_menu(&to, false);
+    set_autostart(false);
+    let _ = std::fs::remove_file(shortcut());
+    Key::drop_tree(UNINSTALL);
+    sweep();
+    let dir = to.parent().expect("it's in a folder").to_path_buf();
+    if std::env::current_exe().is_ok_and(|e| e == to) {
+        // It can't delete itself, but it can step aside. Windows' own shell
+        // does the rest once this has ended.
+        let aside = std::env::temp_dir().join(format!("teleshelf-old-{}.exe", std::process::id()));
+        if std::fs::rename(&to, &aside).is_ok() {
+            let _ = quiet("cmd.exe").raw_arg("/d /c ping -n 4 127.0.0.1 >nul & del /f /q \"%TS_OLD%\"").env("TS_OLD", &aside).spawn();
+        }
+    } else {
+        std::fs::remove_file(&to)?;
+    }
+    // Only if there's nothing of the person's own beside it.
+    let _ = std::fs::remove_dir(dir);
+    Ok(())
 }
 
 /// Puts a picture on the desktop. Waits for it: not for the window's thread.

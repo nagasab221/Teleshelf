@@ -289,6 +289,46 @@ impl Engine {
         self.works.lock().contains_key(&id) || self.marks(&[id])[0].here || self.size(id) == 0
     }
 
+    /// A copy for another program to look at, where there's no folder to open
+    /// it from. It can't be written to, so that nobody works on it in vain.
+    /// Those from before go, unless they're still open.
+    pub async fn hand_out(&self, id: Id, dir: PathBuf) -> Result<PathBuf, String> {
+        self.bring(id, |_| {}).await.map_err(|e| e.to_string())?;
+        let (name, c) = (self.look(|ix| ix.get(id).map(|i| i.name.clone())), self.content(id));
+        let (Some(name), Some(c)) = (name, c) else { return Err("it's gone".into()) };
+        let from = match self.original(id) {
+            Some(p) => p,
+            None => {
+                let _ = self.cache.get(c.sid, c.size);
+                self.cache.path(c.sid)
+            }
+        };
+        tokio::task::spawn_blocking(move || {
+            let writable = |p: &Path, on: bool| {
+                if let Ok(m) = std::fs::metadata(p) {
+                    let mut r = m.permissions();
+                    #[allow(clippy::permissions_set_readonly_false)]
+                    r.set_readonly(!on);
+                    let _ = std::fs::set_permissions(p, r);
+                }
+            };
+            for d in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                for f in std::fs::read_dir(d.path()).into_iter().flatten().flatten() {
+                    writable(&f.path(), true);
+                    let _ = std::fs::remove_file(f.path());
+                }
+                let _ = std::fs::remove_dir(d.path());
+            }
+            let to = dir.join(&Id::new().hex()[..8]);
+            let p = to.join(&*crate::os::disk_name(&name));
+            std::fs::create_dir_all(&to).and_then(|_| std::fs::copy(&from, &p)).map_err(|e| super::up::plain(&e))?;
+            writable(&p, false);
+            Ok(p)
+        })
+        .await
+        .expect("copying doesn't panic")
+    }
+
     /// Brings a whole file here because someone's waiting for it, and tells
     /// of every bit that arrives. Small pieces, so that a slow line moves too.
     pub async fn bring(&self, id: Id, told: impl Fn(usize) + Sync) -> Result<(), ReadError> {

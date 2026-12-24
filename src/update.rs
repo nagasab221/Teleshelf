@@ -12,7 +12,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
@@ -106,14 +106,10 @@ pub fn look() -> Result<Option<New>, String> {
     read(&b, &unhex(KEY), VERSION, &kind())
 }
 
-/// Where the installer puts it. Only there it can take its own place.
-fn home() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/bin/teleshelf"))
-}
 
-/// Whether this one can be replaced: not if it came some other way.
+/// Whether this one can be replaced: only where the installer puts it.
 pub fn possible() -> bool {
-    std::env::consts::OS == "linux" && home().is_some_and(|h| crate::single::program().is_some_and(|p| p == h || h.canonicalize().is_ok_and(|h| h == p)))
+    crate::os::installed().is_some_and(|h| crate::single::program().is_some_and(|p| p == h || h.canonicalize().is_ok_and(|h| h == p)))
 }
 
 /// Fetches it into `dir`, checks it, and puts it in place of this one, which
@@ -123,7 +119,8 @@ pub fn install(new: &New, dir: &Path, got: &AtomicU64, stop: &AtomicBool) -> Res
         let disk = |e: std::io::Error| format!("The update couldn't be written to the disk: {e}");
         let _ = std::fs::remove_dir_all(dir);
         std::fs::create_dir_all(dir.join("new")).map_err(disk)?;
-        let to = dir.join("update.tar.gz");
+        // On Windows it's the program itself, which is its own installer.
+        let to = dir.join(if cfg!(windows) { "new/teleshelf.exe" } else { "update.tar.gz" });
         let r = agent().get(format!("{}/{}", server(), new.file)).call().map_err(|_| OFFLINE)?;
         take(r.into_body().into_reader(), &to, new, got, stop)?;
         let run = |c: &mut Command| -> Result<String, String> {
@@ -134,16 +131,23 @@ pub fn install(new: &New, dir: &Path, got: &AtomicU64, stop: &AtomicBool) -> Res
             let why = String::from_utf8_lossy(&o.stderr);
             Err(format!("The update couldn't be put in place: {}", why.lines().last().unwrap_or("nobody knows why")))
         };
-        run(Command::new("tar").arg("-xzf").arg(&to).arg("-C").arg(dir.join("new")).arg("--strip-components=1"))?;
+        if !cfg!(windows) {
+            run(Command::new("tar").arg("-xzf").arg(&to).arg("-C").arg(dir.join("new")).arg("--strip-components=1"))?;
+        }
+        let program = dir.join("new").join(format!("teleshelf{}", std::env::consts::EXE_SUFFIX));
         // It has to start here before it may replace this one.
-        let says = run(Command::new(dir.join("new/teleshelf")).arg("--version"))?;
+        let says = run(Command::new(&program).arg("--version"))?;
         if says.trim() != format!("Teleshelf {}", new.version) {
             return Err("The new version doesn't start on this computer, so this one stays.".into());
         }
         if stop.load(Relaxed) {
             return Err(String::new());
         }
-        run(Command::new("sh").arg(dir.join("new/install.sh")).arg("--update"))?;
+        if cfg!(windows) {
+            run(Command::new(&program).args(["--install", "--update"]))?;
+        } else {
+            run(Command::new("sh").arg(dir.join("new/install.sh")).arg("--update"))?;
+        }
         Ok(())
     })();
     let _ = std::fs::remove_dir_all(dir);

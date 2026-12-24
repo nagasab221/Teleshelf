@@ -13,6 +13,7 @@ pub use std::os::unix::fs::FileExt;
 
 /// What the file manager is called, to people.
 pub const FILE_MANAGER: &str = "Dolphin";
+pub const SHOW_IN: &str = "Show in file manager";
 /// Where icons of running programs are.
 pub const PANEL: &str = "panel";
 /// What the folder needs, if it isn't there.

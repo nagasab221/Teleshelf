@@ -1199,9 +1199,18 @@ impl Setup {
                         f.ui.painter().hline(f.x..=f.x + f.w, f.y, Stroke::new(1.0, t.line));
                         f.y += 12.0;
                     };
+                    let menu = format!("Right-click menu in {}", crate::os::FILE_MANAGER);
                     let y = line(f, "Show the shelf as a folder", "Then every program can open and save files there.", 60.0);
                     switch_at(f.ui, &t, pos2(right, y), "Show the shelf as a folder", &mut self.folder_on);
                     rule(f);
+                    if self.folder_on && !crate::mount::there() {
+                        let y = line(f, "WinFsp is missing", "Windows needs this small free program for the folder. Install it, then go on here.", 110.0);
+                        let w = wide(f.ui, "Get it…");
+                        if button_at(f.ui, &t, Rect::from_min_size(pos2(right - w, y - 15.0), vec2(w, 30.0)), "Get it…", Kind::Soft, true).clicked() {
+                            super::open_outside(WINFSP);
+                        }
+                        rule(f);
+                    }
                     if self.folder_on {
                         let y = line(f, "Where the folder is", &nice(&self.folder), 110.0);
                         let w = wide(f.ui, "Change…");
@@ -1217,8 +1226,8 @@ impl Setup {
                         }
                         rule(f);
                     }
-                    let y = line(f, "Right-click menu in Dolphin", "Adds “Copy to Teleshelf once” for files and folders, and “Keep synced with Teleshelf” for folders whose changes should go up too.", 60.0);
-                    switch_at(f.ui, &t, pos2(right, y), "Right-click menu in Dolphin", &mut self.menu);
+                    let y = line(f, &menu, "Adds “Copy to Teleshelf once” for files and folders, and “Keep synced with Teleshelf” for folders whose changes should go up too.", 60.0);
+                    switch_at(f.ui, &t, pos2(right, y), &menu, &mut self.menu);
                     rule(f);
                     let free = crate::engine::free_at(&self.folder).map(|n| format!(" {} are free now.", super::show::size(n))).unwrap_or_default();
                     let y = line(f, "Room for opened files", &format!("What you open stays here until this is full, then the oldest make way. They're still in the channel.{free}"), 130.0);
@@ -1226,7 +1235,7 @@ impl Setup {
                     let bad = self.cache.trim().replace(',', ".").parse::<f64>().is_err();
                     field(f.ui, &t, Rect::from_min_size(pos2(unit.left() - 78.0, y - 16.0), vec2(70.0, 32.0)), EId::unique("setup cache"), &mut self.cache, Field { bad, ..Default::default() });
                     rule(f);
-                    let y = line(f, "Keep running when the window is closed", "So that uploads finish and the folder stays. There's an icon in the panel.", 60.0);
+                    let y = line(f, "Keep running when the window is closed", &format!("So that uploads finish and the folder stays. There's an icon in the {}.", crate::os::PANEL), 60.0);
                     switch_at(f.ui, &t, pos2(right, y), "Keep running when closed", &mut self.tray);
                     rule(f);
                     let y = line(f, "Start when I log in", "Quietly, without opening the window.", 60.0);
@@ -1245,6 +1254,9 @@ impl Setup {
         enter
     }
 }
+
+/// Where WinFsp is to be had.
+pub const WINFSP: &str = "https://winfsp.dev/rel/";
 
 /// What an account is and isn't.
 pub fn account_told(f: &mut Flow) {

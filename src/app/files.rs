@@ -844,7 +844,7 @@ impl Files {
             Act::Wallpaper(id) => app.bring(id, super::coming::Then::Wallpaper),
             Act::Outside(id) => app.open_file(id),
             Act::Reveal(id) => {
-                let Some(p) = self.outside(app, e, id).filter(|_| app.set.folder_on) else { return app.say("Turn on the folder in the settings to see it in your file manager.") };
+                let Some(p) = self.outside(app, e, id).filter(|_| app.set.folder_on) else { return app.say("Turn on the folder in the settings to see it there.") };
                 reveal(&p);
             }
             Act::Copy(ids) => {
@@ -2296,7 +2296,7 @@ impl Files {
             if one && item(ui, t, if r.dir { Ic::Folder } else { Ic::Eye }, "Open") {
                 a = Some(Act::Open(r.id));
             }
-            if one && item(ui, t, Ic::Home, "Show in file manager") {
+            if one && item(ui, t, Ic::Home, crate::os::SHOW_IN) {
                 a = Some(Act::Reveal(r.id));
             }
             if one && r.is_picture() {
@@ -3174,7 +3174,7 @@ impl Files {
         if folder != Id::ROOT {
             y = self.sync_told(e, ui, &t, r, y, folder);
         }
-        if app.shows_folder() && button_at(ui, &t, Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 36.0)), "Show in file manager", Kind::Soft, true).clicked() {
+        if app.shows_folder() && button_at(ui, &t, Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 36.0)), crate::os::SHOW_IN, Kind::Soft, true).clicked() {
             if let Some(m) = app.shelf.as_ref().and_then(|s| s.mount.as_ref()) {
                 super::open_outside(e.look(|ix| m.path_of(ix, folder)));
             }
@@ -3407,7 +3407,7 @@ fn folder_items(e: &Engine, ui: &mut Ui, t: &Th, i: &Item, mounted: bool, synced
         // That's for the folder it's a part of.
         Some((_, true)) => {}
     }
-    if mounted && item(ui, t, Ic::Folder, "Show in file manager") {
+    if mounted && item(ui, t, Ic::Folder, crate::os::SHOW_IN) {
         a = Some(Act::Reveal(i.id));
     }
     if item(ui, t, Ic::Down, "Save a copy…") {

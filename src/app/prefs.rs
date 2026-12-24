@@ -819,6 +819,7 @@ impl Prefs {
     }
 
     fn folder(&mut self, app: &mut App, p: &mut Pane) {
+        use super::setup::WINFSP;
         p.card(|p| {
             let mut on = app.set.folder_on;
             if p.switch(None, "Show the shelf as a folder", &mut on) {
@@ -841,7 +842,19 @@ impl Prefs {
             }
         });
         if let Some(w) = app.shelf.as_ref().and_then(|s| s.mount_problem.clone()) {
-            p.card(|p| p.say(&w, p.t.warn));
+            p.card(|p| {
+                p.say(&w, p.t.warn);
+                if !crate::mount::there() && p.act(Ic::Get, "Get WinFsp…", false) {
+                    super::open_outside(WINFSP);
+                }
+                if p.act(Ic::Retry, "Try again", false) {
+                    app.mount();
+                }
+            });
+        }
+        if cfg!(windows) {
+            // Its license asks for these words.
+            p.note("Made possible by WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos, https://github.com/winfsp/winfsp");
         }
         p.note("Every program can open and save files there. They're fetched when they're needed.");
     }
@@ -912,7 +925,7 @@ impl Prefs {
         });
         p.note("What's new or changed in these folders goes up by itself, as often as you choose. If the PC is off at that time, it's done at the next start. Files you delete on this PC stay on the shelf. Everything else you add is copied once.");
         p.card(|p| {
-            if p.switch(None, "Right-click menu in Dolphin", &mut app.set.menu) {
+            if p.switch(None, &format!("Right-click menu in {}", crate::os::FILE_MANAGER), &mut app.set.menu) {
                 app.home.set_menu(app.set.menu);
             }
         });

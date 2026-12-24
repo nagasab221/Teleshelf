@@ -662,6 +662,20 @@ impl App {
     /// Opens a file with its program once there's a folder to open it from.
     fn open_later(&mut self, id: Id) {
         let Some(s) = &mut self.shelf else { return };
+        // There can't be one, so another program gets a copy to look at.
+        if !crate::mount::there() {
+            let (e, post, to) = (s.engine.clone(), self.post.clone(), self.home.hidden_folder());
+            self.rt.spawn(async move {
+                post.send(Msg::Say(match e.hand_out(id, to).await {
+                    Ok(p) => {
+                        open_outside(p);
+                        "Opened as a copy. Changes to it don't come back to the shelf: that needs WinFsp.".into()
+                    }
+                    Err(why) => format!("It can't be opened with another program: {why}"),
+                }));
+            });
+            return;
+        }
         if self.set.folder_on
             && let Some(p) = &s.mount_problem
         {

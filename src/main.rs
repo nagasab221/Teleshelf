@@ -19,8 +19,52 @@ teleshelf --quit        quit the one that's running
 
 TELESHELF_HOME=FOLDER keeps everything in that folder, for a second shelf.";
 
+/// On Windows, the program is its own installer: `--install`, `--remove`, or
+/// started by a double click under the name it's handed on with.
+#[cfg(windows)]
+fn install() -> Option<ExitCode> {
+    use teleshelf::os;
+    let all: Vec<_> = std::env::args_os().skip(1).collect();
+    let has = |a: &str| all.iter().any(|x| x == a);
+    let asked = all.is_empty() && os::is_installer();
+    let end = |r: std::io::Result<()>, what: &str| match r {
+        Ok(()) => Some(ExitCode::SUCCESS),
+        Err(e) => {
+            eprintln!("teleshelf: {what}: {e}");
+            if !has("--quiet") && !has("--update") {
+                os::say(&format!("{what}: {e}"), false);
+            }
+            Some(ExitCode::FAILURE)
+        }
+    };
+    if has("--remove") {
+        if !has("--quiet") && !os::say("Take Teleshelf off this PC?\n\nYour files stay in the channel, and your settings stay here for the next time.", true) {
+            return Some(ExitCode::SUCCESS);
+        }
+        return end(os::remove(), "Teleshelf couldn't be taken off");
+    }
+    if asked && !os::say(&format!("Install Teleshelf {} for you?\n\nIt needs no administrator, and other users of this PC aren't affected.", env!("CARGO_PKG_VERSION")), true) {
+        return Some(ExitCode::SUCCESS);
+    }
+    if !asked && !has("--install") {
+        // Those from before the last update aren't in use any more.
+        os::sweep();
+        return None;
+    }
+    let r = os::install(has("--update")).map(|exe| {
+        if !has("--update") && !has("--quiet") {
+            let _ = std::process::Command::new(exe).spawn();
+        }
+    });
+    end(r, "Teleshelf couldn't be installed")
+}
+
 fn main() -> ExitCode {
     teleshelf::os::begin();
+    #[cfg(windows)]
+    if let Some(done) = install() {
+        return done;
+    }
     let mut hidden = false;
     let mut files: Vec<PathBuf> = vec![];
     let mut backup = false;

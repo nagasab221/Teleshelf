@@ -237,12 +237,12 @@ pub fn daily(f: &mut Flow) {
         f.point(Ic::Drop, COLOURS[2], "Adding files", "Drop files or whole folders on the window. Folders show up on the left like chats. Files dropped outside a folder land in **Quick drop**.");
     }
     if f.folder {
-        f.point(Ic::Home, COLOURS[0], "The folder on your computer", "**~/Teleshelf** is the same shelf. Open, save and edit files there with any program, and the changes go up by themselves.");
+        f.point(Ic::Home, COLOURS[0], "The folder on your computer", &format!("**{}** is the same shelf. Open, save and edit files there with any program, and the changes go up by themselves.", if cfg!(windows) { "The folder Teleshelf" } else { "~/Teleshelf" }));
     }
     f.point(Ic::Eye, COLOURS[4], "Opening and choosing", "A click opens. To choose something instead, point at it and click the small **box**. Then every click chooses, until you press **Esc**. Under Photos and Videos, the box beside a month takes all of it. **Ctrl** and **Shift** work too.");
     f.point(Ic::Plane, COLOURS[0], "Files that are in Telegram already", "Forward them from any chat to the channel of your shelf. They show up here, and you choose a folder for them; nothing is uploaded again. You can delete them in the old chat, but not in the channel. An open **lock** beside a file means that it isn't encrypted, as it was sent by Telegram itself. **Encrypt** in its menu fetches it and sends it again, encrypted.");
-    f.point(Ic::Copy, COLOURS[7], "Copied once", "Whatever you drop here, or send with **Copy to Teleshelf once** in Dolphin, goes up as it is now. If you change it on your computer later, that stays there.");
-    f.point(Ic::Sync, COLOURS[2], "Kept synced", "With **Keep synced with Teleshelf** in Dolphin, or **Sync from this PC** in a folder's menu, what's new or changed in the folder goes up by itself: right away, or every hour or once a day, as you choose under **Synced folders** in the settings. It has a green sign. Deleting on one side doesn't delete on the other.");
+    f.point(Ic::Copy, COLOURS[7], "Copied once", &format!("Whatever you drop here, or send with **Copy to Teleshelf once** in {}, goes up as it is now. If you change it on your computer later, that stays there.", crate::os::FILE_MANAGER));
+    f.point(Ic::Sync, COLOURS[2], "Kept synced", &format!("With **Keep synced with Teleshelf** in {}, or **Sync from this PC** in a folder's menu, what's new or changed in the folder goes up by itself: right away, or every hour or once a day, as you choose under **Synced folders** in the settings. It has a green sign. Deleting on one side doesn't delete on the other.", crate::os::FILE_MANAGER));
     f.point(Ic::Music, COLOURS[6], "Music", "A click plays a track, and those after it. The bar at the bottom has the speed, too, for lessons and recordings. **Space** pauses.");
     f.point(Ic::Sort, COLOURS[5], "Sorting", "The button at the top sorts by name, date or size. Each folder remembers it.");
     f.point(Ic::Get, COLOURS[0], "Opens right away, or not", "A small **screen** beside a file means that it's on this computer, as the original or a copy, and opens right away. A **cloud with an arrow** means that it's only in the channel and is downloaded first.");
@@ -253,11 +253,11 @@ pub fn daily(f: &mut Flow) {
     f.point(Ic::Pack, COLOURS[3], "Making room", "Under **Storage** in the settings, Teleshelf checks which files in a folder of this PC are safe on the shelf and could be deleted here, and finds files that are on the shelf more than once.");
     f.point(Ic::Lock, COLOURS[2], "A passcode", "Set one in the settings if others use this computer. Teleshelf asks for it when it starts and after a while without use, and **Ctrl+L** locks it at once. Forgot it? Your account or the recovery key gets you back in.");
     let shut = if f.tray {
-        "Teleshelf keeps running, with an icon in the panel, so that uploads finish. Quit it from the icon's menu or with **Ctrl+Q**."
+        format!("Teleshelf keeps running, with an icon in the {}, so that uploads finish. Quit it from the icon's menu or with **Ctrl+Q**.", crate::os::PANEL)
     } else {
-        "Teleshelf quits, and uploads go on when you open it again. **Keep running when the window is closed** in the settings lets them finish."
+        "Teleshelf quits, and uploads go on when you open it again. **Keep running when the window is closed** in the settings lets them finish.".into()
     };
-    f.point(Ic::Dots, COLOURS[5], "Closing the window", shut);
+    f.point(Ic::Dots, COLOURS[5], "Closing the window", &shut);
     if crate::update::possible() {
         f.point(Ic::Down, COLOURS[2], "Updates", "When a new version is out, a card appears on the left. **Update** fetches it and starts Teleshelf again; uploads go on where they were.");
     }

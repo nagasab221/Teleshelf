@@ -23,6 +23,11 @@ const PATIENCE_OFFLINE: Duration = Duration::from_secs(12);
 
 const NOTE: &str = "Start Teleshelf to see your files.txt";
 
+/// Whether there can be a folder at all. If not, making it says why.
+pub fn there() -> bool {
+    true
+}
+
 pub struct Mount {
     session: Option<BackgroundSession>,
     at: std::path::PathBuf,
