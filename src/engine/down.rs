@@ -5,6 +5,7 @@ use crate::cache::Blob;
 use crate::crypto::{self, BLOCK, BLOCK_PLAIN};
 use crate::model::{Preview, aligned};
 use crate::tg::{Error, Patience};
+use tokio::task::JoinSet;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 
@@ -181,6 +182,37 @@ impl Engine {
                 let _ = e.need(&c, &blob, b, &e.fast, Patience::For(Duration::from_secs(20))).await;
             });
         }
+    }
+
+    /// Brings the rest of a file here while it's being used, first what comes
+    /// after the last place that was read. Stops when it's dropped.
+    pub async fn fill(self: Arc<Self>, id: Id) {
+        let Some(c) = self.content(id).filter(Content::is_up) else { return };
+        let Ok(blob) = self.cache.get(c.sid, c.size) else { return };
+        let all = c.block_count();
+        let mut going: JoinSet<(u64, bool)> = JoinSet::new();
+        let mut asked = std::collections::HashSet::new();
+        while !blob.is_whole() {
+            while going.len() < 4 {
+                let from = blob.at.load(Relaxed);
+                let Some(b) = (from..all).chain(0..from).find(|b| !blob.has(*b) && !asked.contains(b)) else { break };
+                asked.insert(b);
+                let (e, c, blob) = (self.clone(), c.clone(), blob.clone());
+                going.spawn(async move { (b, e.need(&c, &blob, b, &e.fast, Patience::For(Duration::from_secs(60))).await.is_ok()) });
+            }
+            let Some(Ok((b, ok))) = going.join_next().await else { return };
+            if !ok {
+                asked.remove(&b);
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }
+    }
+
+    /// How many bytes of a file are on this computer, and how many it has.
+    pub fn here(&self, id: Id) -> (u64, u64) {
+        let Some(c) = self.content(id) else { return (0, 0) };
+        let going = self.st.lock().here.get(&id).is_some_and(|h| h.pending.is_some());
+        (if going { c.size } else { self.cache.peek(c.sid, c.size).map_or(0, |b| b.held()) }, c.size)
     }
 
     /// The preview picture of a file, if it has one and it can be had.

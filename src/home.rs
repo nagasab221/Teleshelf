@@ -35,6 +35,9 @@ pub struct Settings {
     pub lock_after: u32,
     pub size: (f32, f32),
     pub paused: bool,
+    /// Of films, 0 to 100.
+    pub volume: f64,
+    pub muted: bool,
 }
 
 /// How the window is laid out.
@@ -57,7 +60,7 @@ pub enum View {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { channel: 0, channel_title: String::new(), bot: String::new(), folder: home().join("Teleshelf"), folder_on: true, limits: Limits::default(), light: false, look: Look::Chat, view: View::Chat, about: true, tray: true, autostart: true, menu: true, lock_after: 60, size: (1180.0, 760.0), paused: false }
+        Settings { channel: 0, channel_title: String::new(), bot: String::new(), folder: home().join("Teleshelf"), folder_on: true, limits: Limits::default(), light: false, look: Look::Chat, view: View::Chat, about: true, tray: true, autostart: true, menu: true, lock_after: 60, size: (1180.0, 760.0), paused: false, volume: 100.0, muted: false }
     }
 }
 

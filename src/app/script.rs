@@ -81,6 +81,8 @@ impl Script {
                     self.until = Some(Instant::now() + Duration::from_millis(50));
                 }
             }
+            "mem" => eprintln!("{rest}: {} MB", std::fs::read_to_string("/proc/self/statm").ok().and_then(|s| s.split(' ').nth(1)?.parse::<u64>().ok()).unwrap_or(0) * 4 / 1024),
+            "say" => eprintln!("{rest}: {}", self.place),
             "tell" => eprintln!("{rest}: {:?}", self.cursor),
             "wait" => self.until = Some(Instant::now() + Duration::from_millis(n[0] as u64)),
             "move" => {

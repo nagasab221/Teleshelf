@@ -16,6 +16,7 @@ pub mod passcode;
 pub mod remote;
 pub mod single;
 pub mod tg;
+pub mod video;
 
 /// Temp folders for tests, on the disk: `/tmp` is often in memory, and these
 /// tests write a lot.

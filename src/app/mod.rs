@@ -1,6 +1,7 @@
 //! The window.
 
 mod dialogs;
+mod film;
 #[cfg(target_os = "linux")]
 mod dnd;
 mod files;
@@ -127,6 +128,8 @@ pub struct App {
     screen: Screen,
     /// In front of the screen while the passcode is asked for.
     lock: Option<lock::Locked>,
+    /// To draw films with, as long as there's a window.
+    gfx: Option<film::Gfx>,
     /// When somebody last did something here. By the clock on the wall, so
     /// that the time the computer sleeps counts.
     used: SystemTime,
@@ -169,6 +172,7 @@ pub fn run(home: Home, rt: &tokio::runtime::Runtime, door: Door, wish: Wish, hid
         shelf: None,
         screen: Screen::Opening,
         lock: None,
+        gfx: None,
         used: SystemTime::now(),
         next: None,
         tray,
@@ -201,7 +205,10 @@ pub fn run(home: Home, rt: &tokio::runtime::Runtime, door: Door, wish: Wish, hid
             "teleshelf",
             o,
             Box::new(move |cc| {
-                shell.0.borrow_mut().attach(&cc.egui_ctx);
+                let mut a = shell.0.borrow_mut();
+                a.attach(&cc.egui_ctx);
+                a.gfx = film::Gfx::new(cc);
+                drop(a);
                 Ok(Box::new(shell))
             }),
         );
@@ -257,7 +264,14 @@ impl eframe::App for Shell {
         a.script.took(began.elapsed());
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        // While the window's connection is still there.
+        // While the window's connection is still there, and its OpenGL.
+        {
+            let mut a = self.0.borrow_mut();
+            if let Screen::Main(f) = &mut a.screen {
+                f.new_window();
+            }
+            a.gfx = None;
+        }
         #[cfg(target_os = "linux")]
         {
             self.0.borrow_mut().dnd = None;
@@ -783,6 +797,10 @@ impl App {
             let l = std::mem::take(&mut self.script.drops);
             self.take_in(l);
         }
+        // Watching is using it.
+        if matches!(&self.screen, Screen::Main(f) if f.playing()) {
+            self.used = SystemTime::now();
+        }
         // First, so that whoever comes back to it sees nothing.
         self.lock_if_unused();
         if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } | egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::MouseWheel { .. }))) {
@@ -799,6 +817,9 @@ impl App {
             self.quit(&ctx);
         }
         self.update_tray();
+        if let Some(g) = &mut self.gfx {
+            g.rest(&ctx);
+        }
         if let Some(n) = self.shelf.as_ref().and_then(|s| s.engine.note()) {
             self.shelf.as_ref().expect("just seen").engine.clear_note();
             self.say(n);
@@ -828,7 +849,7 @@ impl App {
             self.script.place = match &self.screen {
                 _ if self.lock.is_some() => "Locked".into(),
                 Screen::Setup(s) => s.place(),
-                Screen::Main(_) => format!("Main {}", if self.shelf.as_ref().is_some_and(|s| s.engine.is_ready()) { "ready" } else { "" }),
+                Screen::Main(f) => format!("Main {} {}", if self.shelf.as_ref().is_some_and(|s| s.engine.is_ready()) { "ready" } else { "" }, f.says()),
                 Screen::Opening => "Opening".into(),
                 Screen::Stuck(w) => format!("Stuck {w}"),
             };

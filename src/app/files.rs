@@ -325,6 +325,14 @@ impl Files {
         self.dragging = None;
         self.sel.clear();
     }
+    /// A film is running.
+    pub fn playing(&self) -> bool {
+        self.viewer.as_ref().is_some_and(Viewer::playing)
+    }
+    #[cfg(debug_assertions)]
+    pub fn says(&self) -> String {
+        self.viewer.as_ref().map(Viewer::says).unwrap_or_default()
+    }
     pub fn viewed(&mut self, ctx: &egui::Context, id: Id, img: Option<egui::ColorImage>) {
         if let Some(v) = &mut self.viewer {
             v.got(ctx, id, img);
@@ -610,7 +618,7 @@ impl Files {
                 if i.is_dir() {
                     return self.act(app, e, Act::Go(id));
                 }
-                if media::kind(&i.name) == Sort::Picture && !i.name.to_lowercase().ends_with(".svg") {
+                if matches!(media::kind(&i.name), Sort::Picture | Sort::Video) && !i.name.to_lowercase().ends_with(".svg") {
                     let mut ids: Vec<Id> = self.rows.iter().filter(|r| r.is_media()).map(|r| r.id).collect();
                     if !ids.contains(&id) {
                         ids = vec![id];

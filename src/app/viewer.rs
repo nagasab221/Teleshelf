@@ -1,6 +1,7 @@
 //! Looking at pictures, over the whole window.
 
 use super::files::{Act, play};
+use super::film::Film;
 use super::pictures::{Pictures, unpack};
 use super::theme::*;
 use super::widgets::*;
@@ -22,6 +23,11 @@ pub struct Viewer {
     zoom: f32,
     since: Instant,
     off: Vec2,
+    film: Option<Film>,
+    /// Films begin by themselves once they're opened.
+    start: bool,
+    /// The window fills the screen because of the film.
+    wide: bool,
 }
 
 /// A picture on its way. It stops when nobody waits for it any more, so that
@@ -47,7 +53,7 @@ const MOST: u32 = 4096;
 impl Viewer {
     pub fn new(ids: Vec<Id>, id: Id) -> Viewer {
         let at = ids.iter().position(|i| *i == id).unwrap_or(0);
-        Viewer { ids, at, full: vec![], asked: vec![], zoom: 1.0, off: Vec2::ZERO, since: Instant::now() }
+        Viewer { ids, at, full: vec![], asked: vec![], zoom: 1.0, off: Vec2::ZERO, since: Instant::now(), film: None, start: true, wide: false }
     }
 
     pub fn got(&mut self, ctx: &egui::Context, id: Id, img: Option<egui::ColorImage>) {
@@ -109,8 +115,107 @@ impl Viewer {
 
     fn turn(&mut self, by: i64) {
         self.at = (self.at as i64 + by).clamp(0, self.ids.len() as i64 - 1) as usize;
+        // One film after another.
+        self.start = self.film.take().is_some();
         self.zoom = 1.0;
         self.off = Vec2::ZERO;
+    }
+
+    pub fn playing(&self) -> bool {
+        self.film.as_ref().is_some_and(Film::playing)
+    }
+    #[cfg(debug_assertions)]
+    pub fn says(&self) -> String {
+        self.film.as_ref().map(Film::says).unwrap_or_default()
+    }
+
+    /// False if it can't be done here.
+    fn play(&mut self, app: &mut App, e: &Arc<Engine>, ui: &Ui, id: Id, at: f64) -> bool {
+        self.film = None;
+        match Film::new(app, e, ui.ctx(), id, at) {
+            Ok(f) => {
+                self.film = Some(f);
+                true
+            }
+            Err(why) => {
+                app.say(why);
+                false
+            }
+        }
+    }
+
+    /// Fills the screen, or no longer.
+    fn widen(&mut self, ctx: &egui::Context, on: bool) {
+        if self.wide != on {
+            self.wide = on;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn film(&mut self, app: &mut App, e: &Arc<Engine>, ui: &mut Ui, full: Rect, id: Id, name: &str, pics: &mut Pictures, acts: &mut Vec<Act>) -> bool {
+        let t = DARK;
+        // The window's own bar goes, too.
+        let full = if self.wide { ui.ctx().content_rect() } else { full };
+        ui.set_clip_rect(full);
+        let bg = ui.interact(full, EId::unique("viewer bg"), Sense::click());
+        ui.painter().rect_filled(full, 0.0, Color32::BLACK);
+        let mut film = self.film.take().expect("seen just before");
+        let still = e.content(id).and_then(|c| pics.get(e, &app.rt, ui.ctx(), id, c.sid));
+        film.picture(app, ui, full, still.as_ref());
+        let mut stay = true;
+        if let Some(why) = film.problem() {
+            let c = full.center();
+            icon(ui.painter(), Ic::Warn, c - vec2(0.0, 60.0), 38.0, t.warn);
+            let g = para(ui.painter(), pos2(-9000.0, -9000.0), &why, 13.5, W::N, t.ink, 460.0);
+            para(ui.painter(), pos2(c.x - g.width() / 2.0, c.y - 26.0), &why, 13.5, W::N, t.ink, 460.0);
+            let w = wide(ui, "Open with another program");
+            if button_at(ui, &t, Rect::from_center_size(c + vec2(0.0, 48.0), vec2(w, 34.0)), "Open with another program", Kind::Main, true).clicked() {
+                acts.push(Act::Outside(id));
+                stay = false;
+            }
+        }
+        let (wide, _) = film.controls(app, e, ui, &t, full, &bg, None);
+        let shown = film.shown;
+        self.film = Some(film);
+        if wide {
+            let on = !self.wide;
+            self.widen(ui.ctx(), on);
+        }
+        if shown > 0.0 {
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(full));
+            ui.multiply_opacity(shown);
+            let ui = &mut ui;
+            fade(ui.painter(), Rect::from_min_size(full.min, vec2(full.width(), 60.0)), Color32::from_black_alpha(190), Color32::TRANSPARENT);
+            let at = |n: f32| Rect::from_min_size(pos2(full.right() - 8.0 - 38.0 * n, full.top() + 9.0), vec2(36.0, 36.0));
+            if icon_button(ui, &t, at(1.0), Ic::Close, "Close", Color32::WHITE).clicked() {
+                stay = false;
+            }
+            if icon_button(ui, &t, at(2.0), Ic::Down, "Save a copy", Color32::WHITE).clicked() {
+                acts.push(Act::Copy(vec![id]));
+            }
+            if icon_button(ui, &t, at(3.0), Ic::Eye, "Open with another program", Color32::WHITE).clicked() {
+                acts.push(Act::Outside(id));
+                stay = false;
+            }
+            text(ui.painter(), pos2(full.left() + 18.0, full.top() + 27.0), Align2::LEFT_CENTER, name, 14.0, W::M, Color32::WHITE, full.width() - 160.0);
+            for (by, i, tip, x, on) in [(-1, Ic::Prev, "Previous", full.left() + 34.0, self.at > 0), (1, Ic::Next, "Next", full.right() - 34.0, self.at + 1 < self.ids.len())] {
+                let b = Rect::from_center_size(pos2(x, full.center().y), vec2(44.0, 44.0));
+                if on {
+                    ui.painter().circle_filled(b.center(), 21.0, Color32::from_black_alpha(120));
+                    if icon_button(ui, &t, b, i, tip, Color32::WHITE).clicked() {
+                        self.turn(by);
+                    }
+                }
+            }
+        }
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            if self.wide { self.widen(ui.ctx(), false) } else { stay = false }
+        }
+        if !stay {
+            self.widen(ui.ctx(), false);
+        }
+        stay
     }
 
     /// Whether it stays open.
@@ -125,6 +230,13 @@ impl Viewer {
         let id = self.ids[self.at];
         let Some((item, c)) = e.look(|ix| ix.get(id).cloned()).and_then(|i| Some((i, e.content(id)?))) else { return false };
         let video = kind(&item.name) == Sort::Video;
+        if video && std::mem::take(&mut self.start) && !self.play(app, e, ui, id, 0.0) {
+            acts.push(Act::Outside(id));
+            return false;
+        }
+        if self.film.is_some() {
+            return self.film(app, e, ui, full, id, &item.name, pics, acts);
+        }
         if !self.full.iter().any(|f| f.0 == id) {
             self.asked.retain(|a| a.id == id);
         }
@@ -205,7 +317,9 @@ impl Viewer {
             play(ui.painter(), room.center(), 14.0, Color32::WHITE);
             named(&q, "Play");
             if q.clicked() || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space) || i.consume_key(Modifiers::NONE, Key::Enter)) {
-                acts.push(Act::Outside(id));
+                if !self.play(app, e, ui, id, 0.0) {
+                    acts.push(Act::Outside(id));
+                }
             }
         } else if self.since.elapsed() < Duration::from_millis(500) {
             // Opened with two clicks: the second one isn't for the picture.

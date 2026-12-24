@@ -376,6 +376,9 @@ icons! {
     Menu "M4 7h16M4 12h16M4 17h16"
     Chevron "M5 9l7 7 7-7"
     Warn "M12 4l9 16H3zM12 10v4.500M12 17h.01"
+    Sound "M4 10v4h4l5 4V6L8 10zM16 9.500a4 4 0 0 1 0 5M18.500 7a8 8 0 0 1 0 10"
+    Mute "M4 10v4h4l5 4V6L8 10zM16.500 9.500l5 5M21.500 9.500l-5 5"
+    Full "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"
 }
 
 /// The pictures to choose from for a folder. The order is kept in the list.
