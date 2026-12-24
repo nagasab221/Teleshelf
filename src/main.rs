@@ -15,6 +15,7 @@ teleshelf --quit        quit the one that's running
 TELESHELF_HOME=FOLDER keeps everything in that folder, for a second shelf.";
 
 fn main() -> ExitCode {
+    give_memory_back();
     let mut hidden = false;
     let mut files: Vec<PathBuf> = vec![];
     let mut wish = Wish::Show;
@@ -55,5 +56,16 @@ fn main() -> ExitCode {
             eprintln!("teleshelf: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Large pictures leave holes behind that glibc keeps for itself. Big pieces
+/// taken straight from the system go back to it at once.
+fn give_memory_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // Before any other thread starts; only sets numbers.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20);
+        libc::mallopt(libc::M_ARENA_MAX, 2);
     }
 }
