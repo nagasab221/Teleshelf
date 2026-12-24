@@ -290,6 +290,9 @@ pub struct Files {
     sort: Option<(Col, bool)>,
     /// Which place that's for.
     sort_for: Option<String>,
+    /// When it was last checked which originals are there.
+    looked: Option<Instant>,
+    near_seen: u64,
     /// Folders on the shelf that are synced, and with which ones here.
     synced: Vec<(Id, std::path::PathBuf)>,
     /// The track that's on, and whether it plays.
@@ -554,6 +557,14 @@ impl Files {
             self.turn += 1;
         } else if self.key.changes != changes {
             ctx.request_repaint_after(pause);
+        }
+
+        // Their originals may have been moved, or their disk unplugged.
+        if !same_place || self.looked.is_none_or(|l| l.elapsed() > Duration::from_secs(8)) {
+            self.looked = Some(Instant::now());
+            let ids: Vec<Id> = self.rows.iter().chain(&self.lately).filter(|r| !r.dir).map(|r| r.id).take(3000).collect();
+            let e = e.clone();
+            app.rt.spawn_blocking(move || e.look_near(&ids));
         }
 
         // Counting takes a while; the folders are there before it's done.
@@ -2094,7 +2105,7 @@ impl Files {
             } else if item(ui, t, Ic::Screen, "Keep on this PC") {
                 a = Some(Act::Keep(ids.clone(), true));
             }
-            if (!one || r.dir || (m.here && m.up)) && item(ui, t, Ic::Cloud, "Free up space here") {
+            if (!one || r.dir || (m.here && !m.original && m.up)) && item(ui, t, Ic::Cloud, "Free up space here") {
                 a = Some(Act::Free(ids.clone()));
             }
             gap(ui, t);
@@ -2120,8 +2131,9 @@ impl Files {
         ticks(p, right, m.up, if m.up { t.link } else { c });
         let mut x = right.x - 22.0;
         x = text(p, pos2(x, right.y), Align2::RIGHT_CENTER, when, 12.0, W::N, t.sub, 90.0).left() - 6.0;
-        if m.up && (m.keep || m.here) {
-            icon(p, Ic::Screen, pos2(x - 6.0, right.y), 13.0, if m.keep { t.link } else { t.sub });
+        if m.up {
+            let (i, c, _) = whereabouts(m, t);
+            icon(p, i, pos2(x - 6.0, right.y), 14.0, c);
             x -= 18.0;
         }
         x
@@ -2140,7 +2152,7 @@ impl Files {
         // As wide as what's in it.
         let p = ui.painter();
         let wide = |s: &str, size: f32, w: W| line(p, s, size, w, t.ink, most.width()).size().x;
-        let under = wide(&s, 12.5, W::N) + wide(&when, 12.0, W::N) + 28.0 + 14.0 + if m.up && (m.keep || m.here) { 18.0 } else { 0.0 };
+        let under = wide(&s, 12.5, W::N) + wide(&when, 12.0, W::N) + 28.0 + 14.0 + if m.up { 18.0 } else { 0.0 };
         let need = 63.0 + wide(&row.name, 13.5, W::M).max(under) + 13.0;
         let r = Rect::from_min_max(pos2(most.right() - need.clamp(220.0_f32.min(most.width()), most.width()), most.top()), most.max);
         let q = ui.interact(r, EId::unique(("row", row.id)), Sense::click_and_drag());
@@ -2246,14 +2258,14 @@ impl Files {
 
     /// The time on a picture, and whether it's safe.
     fn pill(&self, p: &Painter, r: Rect, when: &str, m: Marks) {
-        let mark = m.up && (m.keep || m.here);
+        let mark = m.up;
         let g = line(p, when, 11.5, W::N, Color32::WHITE, 90.0).size().x;
         let b = Rect::from_min_max(r.max - vec2(g + 32.0 + if mark { 17.0 } else { 0.0 }, 25.0), r.max - vec2(6.0, 6.0));
         p.rect_filled(b, 9.5, Color32::from_black_alpha(120));
         ticks(p, pos2(b.right() - 5.0, b.center().y), m.up, if m.failed { DARK.warn } else { Color32::WHITE });
         let x = text(p, pos2(b.right() - 24.0, b.center().y), Align2::RIGHT_CENTER, when, 11.5, W::N, Color32::WHITE, 90.0).left();
         if mark {
-            icon(p, Ic::Screen, pos2(x - 9.0, b.center().y), 12.0, if m.keep { DARK.link } else { Color32::WHITE });
+            icon(p, whereabouts(m, &DARK).0, pos2(x - 9.0, b.center().y), 13.0, if m.here { whereabouts(m, &DARK).1 } else { Color32::WHITE });
         }
     }
 
@@ -2317,7 +2329,7 @@ impl Files {
             q.on_hover_text(format!("{}\n{s}", row.name));
         }
         let all: Vec<Marks> = l.iter().map(|i| marks[&rows[*i].id]).collect();
-        let m = Marks { up: all.iter().all(|m| m.up), here: all.iter().all(|m| m.here), keep: all.iter().all(|m| m.keep), failed: all.iter().any(|m| m.failed), paused: false };
+        let m = Marks { up: all.iter().all(|m| m.up), here: all.iter().all(|m| m.here), original: all.iter().all(|m| m.original), keep: all.iter().all(|m| m.keep), failed: all.iter().any(|m| m.failed), paused: false };
         self.pill(ui.painter(), r, &show::local(rows[l[l.len() - 1]].added).clock(), m);
     }
 
@@ -2331,7 +2343,7 @@ impl Files {
         // A narrow one leaves the room to the names.
         let dates = r.width() > 420.0;
         // Where the columns end.
-        let where_w = if wide { 150.0 } else { 34.0 };
+        let where_w = if wide { 150.0 } else { 48.0 };
         let (x_where, x_date) = (r.right() - 12.0 - where_w, r.right() - 12.0 - where_w - if dates { 100.0 } else { 0.0 });
         let x_size = x_date - 16.0;
         let head = Rect::from_min_size(r.min, vec2(r.width(), 28.0));
@@ -2424,12 +2436,17 @@ impl Files {
                             (_, Some(Going2::Failed(_))) => ("Couldn't go up", t.warn),
                             (_, Some(Going2::Paused)) => ("Paused", t.sub),
                             (_, Some(_)) => ("Waiting", t.sub),
-                            (Marks { keep: true, here: true, .. }, _) => ("Kept on this PC", t.sub),
-                            (Marks { keep: true, .. }, _) => ("Coming to this PC", t.sub),
-                            (Marks { here: true, .. }, _) => ("Channel and this PC", t.sub),
-                            _ => ("Channel", t.sub),
+                            (Marks { up: true, .. }, _) => (whereabouts(m, &t).2, if m.here { mix(t.sub, t.ink, 0.7) } else { t.sub }),
+                            _ => ("On this PC", t.sub),
                         };
-                        text(p, pos2(x_where + 24.0, mid), Align2::LEFT_CENTER, s, 12.0, W::N, c, where_w - 24.0);
+                        let in_ = if m.up { 44.0 } else { 24.0 };
+                        text(p, pos2(x_where + in_, mid), Align2::LEFT_CENTER, s, 12.0, W::N, c, where_w - in_);
+                    }
+                    if m.up {
+                        let (i, c, _) = whereabouts(m, &t);
+                        icon(p, i, pos2(x_where + 32.0, mid), 15.0, c);
+                        let at = Rect::from_min_max(pos2(x_where, b.top()), b.max);
+                        ui.interact(at, q.id.with("where"), Sense::hover()).on_hover_text(opens(m, row.size));
                     }
                 }
                 self.row_events(e, ui, &q, &t, row, m);
@@ -2551,7 +2568,10 @@ impl Files {
                             } else if over(ui, b) {
                                 let f = Rect::from_min_max(pos2(b.left(), b.bottom() - 26.0), b.max);
                                 ui.painter().rect_filled(f, CornerRadius { sw: 5, se: 5, ..Default::default() }, Color32::from_black_alpha(150));
-                                text(ui.painter(), pos2(f.left() + 7.0, f.center().y), Align2::LEFT_CENTER, &row.name, 11.5, W::N, Color32::WHITE, f.width() - 14.0);
+                                text(ui.painter(), pos2(f.left() + 7.0, f.center().y), Align2::LEFT_CENTER, &row.name, 11.5, W::N, Color32::WHITE, f.width() - 34.0);
+                                if m.up {
+                                    icon(ui.painter(), whereabouts(m, &DARK).0, pos2(f.right() - 14.0, f.center().y), 14.0, Color32::WHITE);
+                                }
                             }
                             self.row_events(e, ui, &q, &t, row, m);
                             if self.boxed(ui, b) {
@@ -2711,7 +2731,7 @@ impl Files {
             f.push(("Changed", show::full(row.modified)));
             f.push(("Added", show::full(row.added)));
             f.push(("In the channel", if m.up { if row.parts > 1 { format!("{} parts", row.parts) } else { "Yes".into() } } else { "Not yet".into() }));
-            f.push(("On this PC", if m.keep { "Kept".into() } else if m.here { "Yes".into() } else { "No".into() }));
+            f.push(("On this PC", if m.original { "Yes, the original" } else if m.keep && m.here { "Yes, kept" } else if m.keep { "On its way" } else if m.here && m.up { "Yes, a copy" } else if m.here { "Yes" } else { "No, cloud only" }.into()));
             y = self.facts(ui, &t, r, y, &f) + 14.0;
             let trash = row.trashed != 0;
             if !trash && button_at(ui, &t, Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 36.0)), "Open", Kind::Main, true).clicked() {
@@ -2775,10 +2795,16 @@ impl Files {
                 self.facts = Some(n);
             }
         }
+        // An original that's gone, or there again, changes what's on this PC.
+        let near = e.near_turn.load(Relaxed);
+        let turned = near != self.near_seen && !self.facts_busy;
+        if turned {
+            self.near_seen = near;
+        }
         let other = self.facts.as_ref().is_none_or(|f| f.1 != folder);
         // Many are counted outside of the window's thread.
         if s.files > 2000 {
-            if !self.facts_busy && self.facts.as_ref().is_none_or(|f| f.0 != changes || other) {
+            if !self.facts_busy && self.facts.as_ref().is_none_or(|f| f.0 != changes || other || turned) {
                 self.facts_busy = true;
                 let (e, out, ctx, whole) = (e.clone(), self.facts_new.clone(), ui.ctx().clone(), self.cloud);
                 app.rt.spawn_blocking(move || {
@@ -2790,7 +2816,7 @@ impl Files {
             if other {
                 self.facts = Some((u64::MAX, folder, FolderFacts::default()));
             }
-        } else if other || self.facts.as_ref().is_some_and(|f| f.0 != changes) && self.built.is_some_and(|b| b.elapsed().as_millis() < 20) {
+        } else if other || turned || self.facts.as_ref().is_some_and(|f| f.0 != changes) && self.built.is_some_and(|b| b.elapsed().as_millis() < 20) {
             self.facts = Some((changes, folder, folder_facts(e, folder, self.cloud)));
         }
         let f = self.facts.as_ref().expect("just made").2.clone();
@@ -3112,6 +3138,25 @@ pub fn bar(p: &Painter, r: Rect, share: f32, t: &Th) {
     p.rect_filled(r, r.height() / 2.0, if t.dark { mix(t.side, t.ink, 0.13) } else { mix(t.line, t.sub, 0.15) });
     let w = (r.width() * share.clamp(0.0, 1.0)).max(r.height());
     p.rect_filled(Rect::from_min_size(r.min, vec2(w, r.height())), r.height() / 2.0, t.accent);
+}
+
+/// Whether something in the channel opens right away, or is downloaded first:
+/// a sign, its colour, and the words.
+fn whereabouts(m: Marks, t: &Th) -> (Ic, Color32, &'static str) {
+    match m {
+        // Green, as the other clouds have it for what's at hand.
+        Marks { here: true, keep, .. } => (Ic::Screen, if t.dark { Color32::from_rgb(0x6c, 0xcb, 0x83) } else { Color32::from_rgb(0x2b, 0x8a, 0x45) }, if keep { "Kept on this PC" } else { "On this PC" }),
+        Marks { keep: true, .. } => (Ic::Get, t.link, "Coming to this PC"),
+        _ => (Ic::Get, t.sub, "Cloud only"),
+    }
+}
+/// The same, for when someone points at it.
+fn opens(m: Marks, size: u64) -> String {
+    match m {
+        Marks { original: true, .. } => "Opens right away: the original is still on this PC.".into(),
+        Marks { here: true, .. } => "Opens right away: a copy is on this PC.".into(),
+        _ => format!("Has to be downloaded to open ({}).", show::size(size)),
+    }
 }
 
 /// The top of a page, as wide as `r`.

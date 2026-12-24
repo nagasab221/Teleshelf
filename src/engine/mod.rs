@@ -253,6 +253,9 @@ pub struct Engine {
     asking: Mutex<HashMap<(Id, u64), Arc<tokio::sync::Mutex<()>>>>,
     /// What has its original on this computer, as far as we know.
     near: Mutex<std::collections::HashSet<Id>>,
+    looking_near: AtomicBool,
+    /// Goes up when an original turned up or went away.
+    pub near_turn: AtomicU64,
     /// Those that a preview can't be made of.
     no_thumb: Mutex<std::collections::HashSet<Id>>,
     /// So many previews are made at once for files that are up already.
@@ -314,8 +317,10 @@ pub enum Going2 {
 pub struct Marks {
     /// The second tick.
     pub up: bool,
-    /// All of it is on this computer.
+    /// All of it is on this computer: it opens without a download.
     pub here: bool,
+    /// Because the original is still where it was added from.
+    pub original: bool,
     pub keep: bool,
     pub failed: bool,
     pub paused: bool,
@@ -378,6 +383,8 @@ impl Engine {
             slow: Semaphore::new(10),
             asking: Default::default(),
             near: Default::default(),
+            looking_near: Default::default(),
+            near_turn: Default::default(),
             no_thumb: Default::default(),
             drawing: Semaphore::new(2),
             up_rate: Default::default(),
@@ -540,14 +547,17 @@ impl Engine {
     /// Several files at once, as asking is cheap but locking isn't.
     pub fn marks(&self, ids: &[Id]) -> Vec<Marks> {
         let st = self.st.lock();
+        let near = self.near.lock();
         ids.iter()
             .map(|id| {
                 let h = st.here.get(id);
                 let p = h.and_then(|h| h.pending.as_ref());
                 let c = st.content(*id);
+                let original = c.is_some_and(|c| near.contains(&c.sid));
                 Marks {
                     up: p.is_none() && st.index.get(*id).is_some_and(Item::is_up),
-                    here: p.is_some() || c.is_some_and(|c| self.cache.peek(c.sid, c.size).is_some_and(|b| b.is_whole())),
+                    original,
+                    here: p.is_some() || original || c.is_some_and(|c| self.cache.peek(c.sid, c.size).is_some_and(|b| b.is_whole())),
                     keep: h.is_some_and(|h| h.keep),
                     failed: p.is_some_and(|p| p.failed.is_some()),
                     paused: p.is_some_and(|p| p.paused),
@@ -946,9 +956,10 @@ impl Engine {
     pub fn held(&self, ids: &[Id]) -> u64 {
         let list: Vec<(Id, u64, bool)> = {
             let st = self.st.lock();
-            ids.iter().filter_map(|id| st.content(*id).map(|c| (c.sid, c.size, st.here.get(id).is_some_and(|h| h.pending.is_some())))).collect()
+            let near = self.near.lock();
+            ids.iter().filter_map(|id| st.content(*id).map(|c| (c.sid, c.size, near.contains(&c.sid) || st.here.get(id).is_some_and(|h| h.pending.is_some())))).collect()
         };
-        list.into_iter().map(|(sid, size, pending)| if pending { size } else { self.cache.peek(sid, size).map_or(0, |b| b.held()) }).sum()
+        list.into_iter().map(|(sid, size, all)| if all { size } else { self.cache.peek(sid, size).map_or(0, |b| b.held()) }).sum()
     }
 }
 

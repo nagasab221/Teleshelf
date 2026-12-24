@@ -37,6 +37,7 @@ It takes about ten minutes. Each entry is checked at once.
 
 - **Add files:** drop them on the window, copy them into `~/Teleshelf`, or right-click in Dolphin and choose *Copy to Teleshelf once*.
 - **A click opens.** To choose files instead, point at one and click the small box; then every click chooses, until you press Esc.
+- **A small screen** beside a file: it's on this computer, as the original or a copy, and opens right away. **A cloud with an arrow:** it's only in the channel and is downloaded first.
 - **One tick:** the file is only on this computer. **Two ticks:** it's in the channel.
 - **Free up space here** removes the copy on this computer, **Keep on this PC** always keeps one.
 - **Deleted files** wait in the trash for 30 days.

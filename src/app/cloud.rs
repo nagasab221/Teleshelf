@@ -455,8 +455,11 @@ impl Files {
         let right = b.right() - 10.0;
         ticks(p, pos2(right, b.bottom() - 15.0), m.up, if m.up { t.link } else if m.failed { t.warn } else { t.sub });
         let mut edge = right - 22.0;
-        if m.up && (m.keep || m.here) {
-            icon(p, Ic::Screen, pos2(edge - 5.0, b.bottom() - 15.0), 13.0, if m.keep { t.link } else { t.sub });
+        if m.up {
+            let (i, c, _) = whereabouts(m, t);
+            let at = pos2(edge - 5.0, b.bottom() - 15.0);
+            icon(p, i, at, 14.0, c);
+            ui.interact(Rect::from_center_size(at, vec2(20.0, 22.0)), q.id.with("where"), Sense::hover()).on_hover_text(opens(m, row.size));
             edge -= 18.0;
         }
         text(p, pos2(x, b.bottom() - 34.0), Align2::LEFT_CENTER, &row.name, 13.0, W::M, t.ink, right - x);

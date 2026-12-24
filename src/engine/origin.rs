@@ -51,6 +51,27 @@ impl Engine {
         self.near.lock().contains(&sid)
     }
 
+    /// Looks again whether the originals of these are there, as they may have
+    /// been moved, or be on a disk that was plugged in or out. Not for the
+    /// window's thread.
+    pub fn look_near(&self, ids: &[Id]) {
+        // A disk that doesn't answer shouldn't hold up more than one.
+        if self.looking_near.swap(true, Relaxed) {
+            return;
+        }
+        let mut other = false;
+        for id in ids {
+            let Some(c) = self.content(*id).filter(Content::is_up) else { continue };
+            let was = self.is_near(c.sid);
+            other |= self.origin(&c).is_some() != was;
+        }
+        self.looking_near.store(false, Relaxed);
+        if other {
+            self.near_turn.fetch_add(1, Relaxed);
+            self.tell();
+        }
+    }
+
     /// The folder on this computer that a folder on the shelf was copied from,
     /// going by the files in it. Looks at the disk.
     pub fn place_of(&self, folder: Id) -> Option<PathBuf> {
@@ -149,6 +170,8 @@ impl Engine {
                 }
             }
         }
+        self.near_turn.fetch_add(1, Relaxed);
+        self.tell();
         // Nobody asks for these any more.
         let st = self.st.lock();
         for sid in known.keys().filter(|k| !there.contains(k)) {

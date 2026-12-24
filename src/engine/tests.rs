@@ -968,6 +968,17 @@ async fn originals_are_used_as_long_as_they_are_the_same() {
     assert_eq!(std::fs::read(&all[2].0).unwrap(), all[2].1);
     a.e.close_work(id(&a, 2));
 
+    // The list knows that it opens without a download, and when it's gone.
+    let mark = |n| a.e.marks(&[id(&a, n)])[0];
+    assert!(mark(3).original && mark(3).here && a.e.held(&[id(&a, 3)]) == all[3].1.len() as u64);
+    let away = all[3].0.with_extension("away");
+    std::fs::rename(&all[3].0, &away).unwrap();
+    a.e.look_near(&[id(&a, 3)]);
+    assert!(!mark(3).original && !mark(3).here && a.e.held(&[id(&a, 3)]) == 0);
+    std::fs::rename(&away, &all[3].0).unwrap();
+    a.e.add_path(Id::ROOT, &w.files.path().join("Study"));
+    assert!(mark(3).original && mark(3).here);
+
     // From before this was known, all but one: found beside it.
     let sid = a.e.content(id(&a, 3)).unwrap().sid;
     w.file("Study/late", 5);

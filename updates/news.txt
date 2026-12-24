@@ -1,3 +1,6 @@
+0.3.1
+- You can see which files open right away and which have to be downloaded first: a small screen means it's on this PC, a cloud with an arrow means cloud only. Originals that are still on this PC count too.
+
 0.3.0
 - Music plays in Teleshelf: a bar at the bottom with play, next, previous and speed. The next track starts by itself.
 - PDFs show their first page.
