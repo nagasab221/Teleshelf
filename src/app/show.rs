@@ -66,6 +66,16 @@ pub fn length(s: u32) -> String {
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
 
+/// How much is done. Never 100% too early, and a decimal where a whole
+/// percent takes long.
+pub fn percent(done: u64, all: u64) -> String {
+    if all == 0 || done >= all {
+        return "100%".into();
+    }
+    let k = (done as u128 * 1000 / all as u128) as u64;
+    if all >= 1_000_000_000 { format!("{}.{}%", k / 10, k % 10) } else { format!("{}%", k / 10) }
+}
+
 /// "about 3 hours"
 pub fn wait(s: u64) -> String {
     match s {
@@ -233,6 +243,12 @@ pub fn folder(i: &Item) -> (Color32, Ic) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn percents_never_run_ahead() {
+        assert_eq!([percent(0, 10), percent(999, 1000), percent(5, 5), percent(0, 0)], ["0%", "99%", "100%", "100%"]);
+        assert_eq!([percent(13_900_000, 1_000_000_000), percent(4_999_999_999, 5_000_000_000)], ["1.3%", "99.9%"]);
+    }
+
     #[test]
     fn folder_names_are_understood() {
         let g = |n: &str| format!("{:?}", guess(n));

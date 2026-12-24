@@ -276,6 +276,8 @@ pub struct Files {
     moving: HashMap<Id, Transfer>,
     transfers: Vec<Transfer>,
     moving_at: Option<Instant>,
+    /// The one that's shown at the bottom, and since when.
+    current: Option<(Instant, Transfer)>,
     pub pics: Pictures,
     back: super::backdrop::Backdrop,
     face: super::face::Face,
@@ -1025,60 +1027,123 @@ impl Files {
         self.acts.extend(a);
     }
 
+    /// The file to speak of while several are moving: the same one until it's
+    /// through, and none for only a blink.
+    fn current(&mut self) -> Option<Transfer> {
+        let same = |a: &Transfer, b: &Transfer| a.id == b.id && a.kind == b.kind;
+        if let Some((since, x)) = &mut self.current {
+            match self.transfers.iter().find(|n| same(n, x)) {
+                Some(n) if matches!(n.state, Going2::Now | Going2::Paused) => {
+                    *x = n.clone();
+                    return Some(x.clone());
+                }
+                // Through: seen to be full for a moment.
+                None if since.elapsed() < Duration::from_millis(800) => {
+                    x.done = x.size;
+                    return Some(x.clone());
+                }
+                _ => {}
+            }
+        }
+        let next = self.transfers.iter().find(|x| x.state == Going2::Now);
+        // Nothing moves: the one that will go on.
+        let next = next.or_else(|| self.transfers.iter().filter(|x| !matches!(x.state, Going2::Failed(_))).max_by_key(|x| x.done > 0)).cloned();
+        self.current = next.clone().map(|x| (Instant::now(), x));
+        next
+    }
+
     /// What's under way, at the bottom. Returns where it begins.
     fn strip(&mut self, app: &mut App, e: &Arc<Engine>, ui: &mut Ui, side: Rect) -> f32 {
         let t = app.t;
         let st = e.remote.status().borrow().clone();
         let waited = (st.paused_until - now()).max(0) / 1000;
-        let active: Vec<&Transfer> = self.transfers.iter().filter(|x| x.state == Going2::Now).collect();
         let failed = self.transfers.iter().filter(|x| matches!(x.state, Going2::Failed(_))).count();
         let left = self.transfers.len() - failed;
         let ready = e.is_ready();
         let problem = st.trouble.as_ref().map(|x| x.to_string()).or_else(|| if ready { None } else { e.restore_state().and_then(|r| r.problem) });
-        let (head, tail, share, bad): (String, String, Option<f32>, bool) = if let Some(p) = problem {
-            (p, String::new(), None, true)
+        let speed = self.pace.map_or(0, |p| show::about(p.1));
+        let mut moves = false;
+        // What it's doing, how far that is if it isn't files, and whether it's bad.
+        let (head, share, bad): (String, Option<f32>, bool) = if let Some(p) = problem {
+            (p, None, true)
         } else if st.offline {
-            ("No connection. Trying again…".into(), String::new(), None, true)
+            ("No connection. Trying again…".into(), None, true)
         } else if !ready {
             let r = e.restore_state().unwrap_or_default();
-            (if r.of > 0 { "Looking through the channel…".into() } else { "Connecting…".into() }, String::new(), (r.of > 0).then(|| r.looked as f32 / r.of as f32), false)
+            (if r.of > 0 { "Looking through the channel…".into() } else { "Connecting…".into() }, (r.of > 0).then(|| r.looked as f32 / r.of as f32), false)
         } else if left > 0 {
-            // With those that are done already.
-            let (n, whole) = e.batch();
-            let (done, all) = self.transfers.iter().filter(|x| !matches!(x.state, Going2::Failed(_))).fold((whole, whole), |a, x| (a.0 + x.done, a.1 + x.size));
-            let of = if n as usize + left == 1 { " 1 file".to_string() } else { format!(", {} of {}", show::number(n as usize), show::number(n as usize + left)) };
-            let share = Some(if all > 0 { done as f32 / all as f32 } else { 0.0 });
-            if app.set.paused {
-                (if of.starts_with(',') { format!("Paused{of}") } else { "Paused".into() }, String::new(), share, false)
-            } else {
-                let ups = active.iter().filter(|x| x.kind == Way::Up).count();
-                let downs = active.len() - ups;
-                let verb = match (ups > 0, downs > 0) {
-                    (true, false) => "Uploading",
-                    (false, true) => "Saving",
-                    (true, true) => "Uploading and saving",
-                    _ => "Waiting",
-                };
-                let speed = self.pace.map_or(0, |p| show::about(p.1));
-                let tail = if waited > 3 { format!("Telegram asks to wait {waited} s") } else if speed > 1000 { format!("{}/s", show::size(speed)) } else { String::new() };
-                (format!("{verb}{of}"), tail, share, false)
-            }
+            let any = |up: bool| self.transfers.iter().any(|x| x.state == Going2::Now && (x.kind == Way::Up) == up);
+            let s = match (any(true), any(false)) {
+                _ if app.set.paused => "Paused".into(),
+                _ if waited > 3 => format!("Telegram asks to wait {waited} s"),
+                (true, false) => "Uploading".into(),
+                (false, true) => "Saving".into(),
+                (true, true) => "Uploading and saving".into(),
+                _ => "Waiting".into(),
+            };
+            moves = !app.set.paused;
+            (s, None, false)
         } else if failed > 0 {
-            (format!("{} couldn't go up", show::count(failed, "file", "files")), String::new(), None, true)
+            (format!("{} couldn't go up", show::count(failed, "file", "files")), None, true)
         } else {
             return side.bottom();
         };
-        let h = if share.is_some() { 48.0 } else { 36.0 };
+        let full = left > 0 && side.height() > 440.0;
+        let h = if full { 122.0 } else if share.is_some() || left > 0 { 48.0 } else { 36.0 };
         let r = Rect::from_min_max(pos2(side.left(), side.bottom() - h), side.max);
         let q = ui.interact(r, EId::unique("transfers"), Sense::click());
         let on = self.page == Page::Transfers;
+        ui.painter().rect_filled(r, 0.0, if on || q.hovered() { mix(t.strip, t.accent, 0.10) } else if t.dark { mix(t.side, t.rail, 0.35) } else { t.soft });
+        let (x0, x1) = (r.left() + 14.0, r.right() - 14.0);
+        let y = r.top() + if h > 40.0 { 17.0 } else { 18.0 };
+        let mut end = x1;
+        if left > 0 && ready {
+            let (i, tip) = if app.set.paused { (Ic::Resume, "Go on") } else { (Ic::Pause, "Pause all") };
+            if icon_button(ui, &t, Rect::from_center_size(pos2(x1 - 7.0, y), vec2(26.0, 26.0)), i, tip, t.sub).clicked() {
+                app.set.paused = !app.set.paused;
+                e.pause(app.set.paused);
+                app.save();
+            }
+            end -= 24.0;
+        }
         let p = ui.painter();
-        p.rect_filled(r, 0.0, if on || q.hovered() { mix(t.strip, t.accent, 0.10) } else if t.dark { mix(t.side, t.rail, 0.35) } else { t.soft });
-        let y = r.top() + if share.is_some() { 17.0 } else { 18.0 };
-        let tl = text(p, pos2(r.right() - 14.0, y), Align2::RIGHT_CENTER, &tail, 12.5, W::N, t.sub, r.width() * 0.6).left();
-        text(p, pos2(r.left() + 14.0, y), Align2::LEFT_CENTER, &head, 13.0, W::N, if bad { t.warn } else { t.ink }, tl - r.left() - 24.0);
-        if let Some(s) = share {
-            bar(p, Rect::from_min_size(pos2(r.left() + 14.0, r.top() + 32.0), vec2(r.width() - 28.0, 4.0)), s, &t);
+        if moves && speed > 1000 {
+            end = text(p, pos2(end, y), Align2::RIGHT_CENTER, &format!("{}/s", show::size(speed)), 12.5, W::N, t.sub, 90.0).left() - 8.0;
+        }
+        // With those that are done already.
+        let (n, whole) = e.batch();
+        let (done, all) = self.transfers.iter().filter(|x| !matches!(x.state, Going2::Failed(_))).fold((whole, whole), |a, x| (a.0 + x.done, a.1 + x.size));
+        let count = format!("{} of {}", show::number(n as usize), show::count(n as usize + left, "file", "files"));
+        let words = if left > 0 && !full && moves { count.clone() } else { head.clone() };
+        text(p, pos2(x0, y), Align2::LEFT_CENTER, &words, 13.0, if full { W::M } else { W::N }, if bad { t.warn } else { t.ink }, end - x0);
+        // Moves on smoothly, as the numbers come in steps.
+        let line = |key: EId, y: f32, share: f32| {
+            let share = ui.ctx().animate_value_with_time(key, share.clamp(0.0, 1.0), 0.4);
+            bar(ui.painter(), Rect::from_min_max(pos2(x0, y), pos2(x1, y + 4.0)), share, &t);
+        };
+        let of = |a: u64, b: u64| if b > 0 { a as f32 / b as f32 } else { 0.0 };
+        if full {
+            let pair = |y: f32, a: &str, b: &str, small: bool| {
+                let (size, ink) = if small { (11.5, t.sub) } else { (12.5, t.ink) };
+                let l = text(p, pos2(x1, y), Align2::RIGHT_CENTER, b, 11.5, W::N, t.sub, (x1 - x0) * 0.6).left();
+                text(p, pos2(x0, y), Align2::LEFT_CENTER, a, size, W::N, ink, l - x0 - 8.0);
+            };
+            if let Some(x) = self.current() {
+                pair(r.top() + 39.0, &x.name, &show::percent(x.done, x.size), false);
+                line(EId::unique(("one", x.id, x.size)), r.top() + 49.0, of(x.done, x.size));
+                let part = if x.parts > 1 { format!(", part {} of {}", x.part, x.parts) } else { String::new() };
+                let more = self.transfers.iter().filter(|o| o.state == Going2::Now && o.id != x.id).count();
+                pair(r.top() + 63.0, &format!("{}{part}", show::part_of(x.done, x.size)), &if more > 0 { format!("and {more} more") } else { String::new() }, true);
+            }
+            let bad = if failed > 0 { format!(", {} failed", show::number(failed)) } else { String::new() };
+            pair(r.top() + 84.0, &format!("{count}{bad}"), &show::percent(done, all), false);
+            line(EId::unique("all of them"), r.top() + 94.0, of(done, all));
+            let wait = if moves && speed > 10_000 { format!("{} left", show::wait((all - done) / speed)) } else { String::new() };
+            pair(r.top() + 108.0, &show::part_of(done, all), &wait, true);
+        } else if left > 0 {
+            line(EId::unique("all of them"), r.top() + 32.0, of(done, all));
+        } else if let Some(s) = share {
+            line(EId::unique("looking"), r.top() + 32.0, s);
         }
         named(&q, "Transfers");
         if q.hovered() {

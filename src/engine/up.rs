@@ -37,6 +37,9 @@ struct Added {
     bad: u32,
 }
 
+/// How often what's up is written down: that much is sent again after quitting.
+const SAVE: Duration = Duration::from_millis(400);
+
 impl Engine {
     /// Adds files and folders from this computer. They stay where they are and
     /// are read from there.
@@ -374,7 +377,7 @@ impl Engine {
             while let Some(r) = set.try_join_next() {
                 unsaved.push(r.map_err(|_| Stop::Gone)??);
             }
-            if saved.elapsed() > Duration::from_millis(1500) {
+            if saved.elapsed() > SAVE {
                 self.note_done(id, c.sid, &mut unsaved)?;
                 saved = Instant::now();
             }
@@ -400,7 +403,7 @@ impl Engine {
         }
         while let Some(r) = set.join_next().await {
             unsaved.push(r.map_err(|_| Stop::Gone)??);
-            if saved.elapsed() > Duration::from_millis(1500) {
+            if saved.elapsed() > SAVE {
                 self.note_done(id, c.sid, &mut unsaved)?;
                 saved = Instant::now();
             }

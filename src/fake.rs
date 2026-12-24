@@ -46,7 +46,15 @@ impl Fake {
     pub fn new(dir: PathBuf) -> Arc<Fake> {
         std::fs::create_dir_all(&dir).expect("a folder for the pretend channel");
         let book = std::fs::read(dir.join("book.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Book { next: 1, ..Default::default() });
-        Arc::new(Fake { dir, book: Mutex::new(book), blocks: Default::default(), status: watch::channel(Status::default()).0, offline: Default::default(), joined: Default::default(), slow: Default::default(), speed: Default::default(), lane: Default::default(), forget: Default::default(), lose: Default::default(), sent: Default::default(), given: Default::default(), spare: Default::default() })
+        let at = dir.join("blocks");
+        std::fs::create_dir_all(&at).expect("a folder");
+        let blocks = std::fs::read_dir(&at).into_iter().flatten().flatten().filter_map(|f| {
+            let name = f.file_name().into_string().ok()?;
+            let (file, n) = name.split_once('_')?;
+            Some(((file.parse().ok()?, n.parse().ok()?), std::fs::read(f.path()).ok()?))
+        });
+        let blocks = Mutex::new(blocks.collect());
+        Arc::new(Fake { dir, book: Mutex::new(book), blocks, status: watch::channel(Status::default()).0, offline: Default::default(), joined: Default::default(), slow: Default::default(), speed: Default::default(), lane: Default::default(), forget: Default::default(), lose: Default::default(), sent: Default::default(), given: Default::default(), spare: Default::default() })
     }
     fn save(&self, b: &Book) {
         std::fs::write(self.dir.join("book.json"), serde_json::to_vec(b).expect("json")).expect("saving");
@@ -92,11 +100,24 @@ impl Fake {
         Message { id, text: m.0.clone(), doc: m.1.map(|size| Doc::pretend(size, &m.2)) }
     }
 
+    fn drop_blocks(&self, blocks: &mut HashMap<(i64, i32), Vec<u8>>, file: i64) {
+        for (k, _) in blocks.extract_if(|k, _| k.0 == file) {
+            let _ = std::fs::remove_file(self.dir.join("blocks").join(format!("{}_{}", k.0, k.1)));
+        }
+    }
+
     pub async fn upload_block(&self, up: &Upload, n: i32, bytes: Vec<u8>) -> Result<()> {
         self.trip(bytes.len(), Patience::Endless).await?;
         let last = n == up.blocks() - 1;
         assert!(n < up.blocks() && (bytes.len() == BLOCK || last), "block {n} of {} has {} bytes", up.blocks(), bytes.len());
         self.sent.fetch_add(bytes.len() as u64, Relaxed);
+        // Like Telegram, it still has them after the program was closed.
+        std::fs::write(self.dir.join("blocks").join(format!("{}_{n}", up.file)), &bytes).expect("saving");
+        if std::env::var_os("TELESHELF_PRETEND_LOG").is_some() {
+            use std::io::Write;
+            let f = std::fs::File::options().create(true).append(true).open(self.dir.join("sent.log"));
+            let _ = writeln!(f.expect("a log"), "{}_{n} {}", up.file, bytes.len());
+        }
         self.blocks.lock().insert((up.file, n), bytes);
         Ok(())
     }
@@ -112,7 +133,7 @@ impl Fake {
         let mut blocks = self.blocks.lock();
         if self.forget.load(Relaxed) > 0 {
             self.forget.fetch_sub(1, Relaxed);
-            blocks.retain(|k, _| k.0 != up.file);
+            self.drop_blocks(&mut blocks, up.file);
         }
         let mut doc = Vec::with_capacity(up.bytes as usize);
         for n in 0..up.blocks() {
@@ -120,7 +141,7 @@ impl Fake {
             doc.extend_from_slice(b);
         }
         assert_eq!(doc.len() as u64, up.bytes);
-        blocks.retain(|k, _| k.0 != up.file);
+        self.drop_blocks(&mut blocks, up.file);
         let id = book.next;
         book.next += 1;
         std::fs::write(self.doc_path(id), doc).expect("saving");
