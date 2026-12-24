@@ -1,6 +1,6 @@
 # Teleshelf
 
-Encrypted cloud storage in your own private Telegram channel, as a Linux app and as a normal folder. Written in Rust.
+Encrypted cloud storage in your own private Telegram channel, as an app for Linux and Windows and as a normal folder. Written in Rust.
 
 ![All files, with folders and what was added lately](docs/img/shelf.png)
 
@@ -23,7 +23,7 @@ Encrypted cloud storage in your own private Telegram channel, as a Linux app and
 - Copy pictures and files to other programs, and paste files or screenshots with Ctrl+V
 - Bring in files that are already in Telegram: forward them to the channel and pick a folder, nothing is uploaded again
 - Copy a folder once, or keep it synced: new and changed files go up by themselves
-- The shelf as a folder, `~/Teleshelf`, and entries in Dolphin's right-click menu (both optional)
+- The shelf as a folder, `Teleshelf` in your home folder, and entries in the right-click menu of Dolphin or Explorer (both optional)
 - Files that are still on your PC open from there, without a download
 - Uploads go on where they were after a lost connection or a restart
 
@@ -45,6 +45,23 @@ Encrypted cloud storage in your own private Telegram channel, as a Linux app and
 
 ## Install
 
+### Windows
+
+For Windows 10 and 11, 64-bit. Download the `setup` file from [Releases](https://github.com/nagasab221/Teleshelf/releases/latest) and open it. It installs for your user only, without an administrator, and offers new versions by itself. Take it off again under *Settings → Apps*.
+
+The program isn't signed with a paid certificate, so Windows may warn about it: *More info → Run anyway*.
+
+Everything else is optional:
+
+| What | For |
+|---|---|
+| [WinFsp](https://winfsp.dev/rel/) | The folder. Without it, other programs get a copy to look at |
+| `winget install Gyan.FFmpeg` | Previews and small versions of videos |
+| `libmpv-2.dll` ([mpv-dev-x86_64](https://github.com/shinchiro/mpv-winbuild-cmake/releases/latest)) in `%LOCALAPPDATA%\Programs\Teleshelf` | Playing inside Teleshelf |
+| `winget install oschwartz10612.Poppler` | First pages of PDFs |
+
+### Linux
+
 Paste this into a terminal (64-bit Linux):
 
 ```sh
@@ -58,7 +75,7 @@ You can also download it from [Releases](https://github.com/nagasab221/Teleshelf
 <details>
 <summary>Build it yourself</summary>
 
-You need [Rust](https://rustup.rs) and a C compiler.
+You need [Rust](https://rustup.rs) and a C compiler. For Windows, see [packaging/windows.ps1](packaging/windows.ps1).
 
 ```sh
 git clone https://github.com/nagasab221/Teleshelf
@@ -94,6 +111,7 @@ At the end you get a **recovery key**. Keep it somewhere other than this compute
 - **One tick:** only on this computer so far. **Two ticks:** in the channel.
 - Syncing goes one way, from the PC to the shelf. Deleting on one side doesn't delete on the other.
 - Files you forward from other chats stay as they were sent, with an open lock beside them. *Encrypt* in their menu sends them again, encrypted.
+- On Windows, two names that differ only in case are one, and some characters aren't allowed. Such files show up in the folder under a similar name; on the shelf they keep their own.
 - Copies and previews on your computer aren't encrypted. Use an encrypted disk if that matters to you.
 - A click opens. To choose files, point at one and click its small box. **Ctrl+L** locks, **Ctrl+Q** quits.
 
@@ -105,14 +123,15 @@ Every file has its own key and is sealed in 512 KB blocks with XChaCha20-Poly130
 |---|---|
 | `src/engine` | Uploads, downloads, syncing, spare channel |
 | `src/tg.rs` | Telegram, through [grammers](https://codeberg.org/Lonami/grammers) |
-| `src/mount.rs` | The folder (FUSE) |
+| `src/mount` | The folder (FUSE on Linux, WinFsp on Windows) |
+| `src/os` | What each system does its own way |
 | `src/app` | The window ([egui](https://github.com/emilk/egui)) |
 | `server` | The account server, a Cloudflare Worker ([details](server/README.md)) |
 
 Run the tests with `cargo test --lib`. To use servers of your own, change the addresses in `src/account.rs` and `src/update.rs`.
 
-The Windows version isn't done yet.
-
 ## License
 
 [MIT](LICENSE). The font, Open Sans, has [its own](assets/OpenSans-OFL.txt).
+
+The folder on Windows is made possible by [WinFsp - Windows File System Proxy](https://github.com/winfsp/winfsp), Copyright (C) Bill Zissimopoulos.

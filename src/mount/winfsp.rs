@@ -188,7 +188,7 @@ struct Handle {
     last: AtomicU64,
     run: AtomicU64,
     /// What a listing that goes on later began with.
-    list: Mutex<Arc<Vec<(String, Id)>>>,
+    list: Mutex<Option<Arc<Vec<(String, Id)>>>>,
 }
 
 impl Handle {
@@ -500,7 +500,14 @@ impl FileSystemInterface for Fs {
             return;
         }
         if flags.is(CleanupFlags::DELETE) {
-            if h.dir { self.0.e.remove_folder(id) } else { self.0.e.remove_file(id) }
+            if !h.dir {
+                self.0.e.remove_file(id);
+            } else if self.0.e.look(|ix| ix.child_count(id)) == 0 {
+                // A folder that's opened to be deleted once it's closed comes
+                // here without `can_delete` being asked. With something in
+                // it, it has to stay.
+                self.0.e.remove_folder(id);
+            }
         } else if !h.dir && flags.is(CleanupFlags::SET_LAST_WRITE_TIME) {
             self.0.e.set_modified(id, now());
         }
@@ -637,11 +644,13 @@ impl FileSystemInterface for Fs {
         let id = h.id();
         if after.is_none() {
             s.open_now()?;
-            *h.list.lock() = s.e.look(|ix| ix.windows_names(id));
+            *h.list.lock() = Some(s.e.look(|ix| ix.windows_names(id)));
             let looks = s.looks(id);
             s.listed.lock().insert(id, (Instant::now(), looks));
         }
-        let l = h.list.lock().clone();
+        // Windows may know the beginning from another program that asked a
+        // moment ago, and only want the rest.
+        let l = h.list.lock().get_or_insert_with(|| s.e.look(|ix| ix.windows_names(id))).clone();
         let after = after.map(|a| a.to_string_lossy());
         // These two come first, but not at the top.
         let up = s.e.look(|ix| ix.get(id).map(|i| i.parent));
@@ -969,5 +978,97 @@ mod tests {
         .await
         .unwrap();
         e.stop(Duration::from_secs(5)).await;
+    }
+
+    /// What a program gets that looks for some names only, as `dir file*` does.
+    fn look_for(p: &Path) -> Vec<String> {
+        use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, FindNextFileW, WIN32_FIND_DATAW};
+        let mut l = vec![];
+        // SAFETY: a path that ends, and a place for the answers.
+        unsafe {
+            let mut d: WIN32_FIND_DATAW = std::mem::zeroed();
+            let h = FindFirstFileW(os::wide(format!("\\\\?\\{}", p.to_string_lossy().replace('/', "\\"))).as_ptr(), &mut d);
+            if h == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+                return l;
+            }
+            loop {
+                let n = d.cFileName.iter().position(|c| *c == 0).unwrap_or(d.cFileName.len());
+                l.push(String::from_utf16_lossy(&d.cFileName[..n]));
+                if FindNextFileW(h, &mut d) == 0 {
+                    break;
+                }
+            }
+            FindClose(h);
+        }
+        l
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn programs_can_look_for_some_names_only() {
+        with(|s, _m| {
+            let at = s.at.join("some");
+            fs::create_dir(&at).unwrap();
+            for n in 1..=100 {
+                fs::write(at.join(format!("file{n}")), "").unwrap();
+            }
+            for n in 1..=400 {
+                fs::write(at.join(format!("fileABCDEFGHIJKLMNOPQRSTUVXWYZfile{n}")), "").unwrap();
+            }
+            for n in 1..=10 {
+                fs::create_dir(at.join(format!("dir{n}"))).unwrap();
+            }
+            let count = |p: &str| {
+                let mut l = look_for(&at.join(p));
+                let n = l.len();
+                l.sort();
+                l.dedup();
+                assert_eq!(l.len(), n, "{p}: some came twice");
+                n
+            };
+            assert_eq!((count("*"), count("DIR*"), count("fileA*"), count("file*"), count("file7"), count("nothing*")), (512, 10, 400, 500, 1, 0));
+            // Another program just listed it, so Windows knows the beginning.
+            for _ in 0..3 {
+                assert_eq!((names(&at).len(), count("fileA*")), (510, 400));
+                let mut slow = fs::read_dir(&at).unwrap();
+                slow.next().unwrap().unwrap();
+                std::thread::sleep(Duration::from_millis(1100));
+                assert_eq!((slow.count(), count("*")), (509, 512));
+            }
+            for len in [200, 254, 255] {
+                let name: String = ('0'..='9').cycle().take(len).collect();
+                fs::write(at.join(&name), "x").unwrap();
+                assert_eq!(look_for(&at.join(&name)), [name.clone()], "{len} letters");
+                assert_eq!(fs::read_to_string(at.join(&name)).unwrap(), "x");
+            }
+        })
+        .await;
+    }
+
+    /// Programs can ask for something to be deleted as soon as they close it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_folder_with_something_in_it_is_never_deleted() {
+        use std::os::windows::fs::OpenOptionsExt;
+        with(|s, _m| {
+            const DELETE_ON_CLOSE: u32 = 0x0400_0000;
+            const FOLDERS_TOO: u32 = 0x0200_0000;
+            let open = |p: &Path, new: bool| fs::File::options().read(true).write(true).create_new(new).custom_flags(DELETE_ON_CLOSE | FOLDERS_TOO).open(p);
+            let at = s.at.join("full");
+            fs::create_dir_all(at.join("inner")).unwrap();
+            fs::write(at.join("inner/keep.txt"), "precious").unwrap();
+            drop(open(&at, false).unwrap());
+            drop(open(&at.join("inner"), false).unwrap());
+            assert_eq!(fs::read_to_string(at.join("inner/keep.txt")).unwrap(), "precious");
+            // What's meant to go does, and is there until then.
+            let p = at.join("brief.txt");
+            let mut f = open(&p, true).unwrap();
+            f.write_all(b"x").unwrap();
+            assert_eq!((look_for(&p), names(&at)), (vec!["brief.txt".to_string()], vec!["brief.txt".to_string(), "inner".into()]));
+            drop(f);
+            assert_eq!((look_for(&p), names(&at)), (vec![], vec!["inner".to_string()]));
+            drop(open(&at.join("inner/keep.txt"), false).unwrap());
+            drop(open(&at.join("inner"), false).unwrap());
+            assert!(names(&at).is_empty());
+        })
+        .await;
     }
 }

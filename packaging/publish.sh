@@ -20,14 +20,22 @@ file="teleshelf-$v-$kind.tar.gz"
 if tar -xzOf "target/$file" | grep -aqF -e "$HOME" -e "$(git config user.email || echo none@none)"; then
     echo "There's something personal in the program. It stays here."; exit 1
 fi
+# The one for Windows is made there, with packaging/windows.ps1, and put beside
+# this one. Without it, Teleshelf on Windows stays at the version it has.
+win="teleshelf-$v-setup-windows-x86_64.exe"
+all=("$kind=$file")
+if [ -f "target/$win" ]; then all+=("windows-x86_64=$win"); else echo "Note: target/$win isn't there, so there's no update for Windows this time."; fi
 rm -rf updates/public; mkdir -p updates/public
-cp "target/$file" updates/public/
+for x in "${all[@]}"; do cp "target/${x#*=}" updates/public/; done
 printf '/latest\n  Cache-Control: no-cache\n  Content-Type: text/plain\n' > updates/public/_headers
 
-python3 - "$v" "$kind" "$file" > updates/public/latest.json <<'P'
+python3 - "$v" "${all[@]}" > updates/public/latest.json <<'P'
 import hashlib, json, os, sys
-v, kind, file = sys.argv[1:]
-b = open("updates/public/" + file, "rb").read()
+v, files = sys.argv[1], {}
+for x in sys.argv[2:]:
+    kind, name = x.split("=", 1)
+    b = open("updates/public/" + name, "rb").read()
+    files[kind] = {"name": name, "size": len(b), "sha256": hashlib.sha256(b).hexdigest()}
 notes, on = [], False
 for l in open("updates/news.txt"):
     l = l.strip()
@@ -35,7 +43,7 @@ for l in open("updates/news.txt"):
         if on: notes.append(l[2:])
     elif l:
         on = l == v
-print(json.dumps({"version": v, "notes": notes, "files": {kind: {"name": file, "size": len(b), "sha256": hashlib.sha256(b).hexdigest()}}}, ensure_ascii=False))
+print(json.dumps({"version": v, "notes": notes, "files": files}, ensure_ascii=False))
 P
 cd updates/public
 openssl pkeyutl -sign -rawin -inkey "$key" -in latest.json -out sig
@@ -46,9 +54,9 @@ rm sig latest.json
 cd ..
 [ -z "$try" ] || { echo "Ready in updates/public. Nothing was put online."; exit 0; }
 ../server/node_modules/.bin/wrangler deploy
-# The same file as a download on GitHub.
+# The same files as downloads on GitHub.
 cd ..
 awk -v v="$v" '$0 == v { on = 1; next } /^[0-9]/ { on = 0 } on && NF' updates/news.txt > target/notes.md
 git push -q origin main
-gh release create "v$v" "target/$file" --target "$(git rev-parse HEAD)" --title "Teleshelf $v" --notes-file target/notes.md
+gh release create "v$v" "${all[@]/#*=/target/}" --target "$(git rev-parse HEAD)" --title "Teleshelf $v" --notes-file target/notes.md
 echo "Version $v is online."
