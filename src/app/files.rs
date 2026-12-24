@@ -264,6 +264,8 @@ pub struct Files {
     scroll_to: Option<Id>,
     acts: Vec<Act>,
     facts: Option<(u64, Id, FolderFacts)>,
+    facts_new: Arc<parking_lot::Mutex<Option<(u64, Id, FolderFacts)>>>,
+    facts_busy: bool,
     drawer: bool,
     /// Whether it looks like a cloud drive.
     cloud: bool,
@@ -2275,7 +2277,28 @@ impl Files {
             return;
         };
         let changes = self.key.changes;
-        if self.facts.as_ref().is_none_or(|(c, f, _)| *f != folder || (*c != changes && self.built.is_some_and(|b| b.elapsed().as_millis() < 20))) {
+        if let Some(n) = self.facts_new.lock().take() {
+            self.facts_busy = false;
+            if n.1 == folder {
+                self.facts = Some(n);
+            }
+        }
+        let other = self.facts.as_ref().is_none_or(|f| f.1 != folder);
+        // Many are counted outside of the window's thread.
+        if s.files > 2000 {
+            if !self.facts_busy && self.facts.as_ref().is_none_or(|f| f.0 != changes || other) {
+                self.facts_busy = true;
+                let (e, out, ctx, whole) = (e.clone(), self.facts_new.clone(), ui.ctx().clone(), self.cloud);
+                app.rt.spawn_blocking(move || {
+                    let n = folder_facts(&e, folder, whole);
+                    *out.lock() = Some((changes, folder, n));
+                    ctx.request_repaint();
+                });
+            }
+            if other {
+                self.facts = Some((u64::MAX, folder, FolderFacts::default()));
+            }
+        } else if other || self.facts.as_ref().is_some_and(|f| f.0 != changes) && self.built.is_some_and(|b| b.elapsed().as_millis() < 20) {
             self.facts = Some((changes, folder, folder_facts(e, folder, self.cloud)));
         }
         let f = self.facts.as_ref().expect("just made").2.clone();
@@ -2308,7 +2331,7 @@ impl Files {
                     Sort::Code => "Code",
                     Sort::Other => "Other files",
                 };
-                (name, n.to_string())
+                (name, show::number(*n))
             })
             .collect();
         lines.push(("On this PC", if f.here > 0 { show::size(f.here) } else { "Nothing".into() }));
