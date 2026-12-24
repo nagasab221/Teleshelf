@@ -415,6 +415,13 @@ impl App {
     }
 
     fn shut_down(&mut self, rt: &tokio::runtime::Runtime) {
+        // Everything is on the disk at all times, so whatever hangs in here
+        // may be cut off.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(20));
+            eprintln!("teleshelf: quitting took too long");
+            std::process::exit(0);
+        });
         if let Some(mut s) = self.shelf.take() {
             // First the folder, so that nobody writes any more.
             let hidden = s.mount.take().is_some() && !self.set.folder_on;

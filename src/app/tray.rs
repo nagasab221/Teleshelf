@@ -118,6 +118,7 @@ impl Tray {
 
     pub fn close(self) {
         let h = self.handle.clone();
-        self.rt.block_on(async { h.shutdown().await });
+        // The panel may not answer any more; that's no reason to wait for it.
+        let _ = self.rt.block_on(async { tokio::time::timeout(std::time::Duration::from_secs(2), async { h.shutdown().await }).await });
     }
 }
