@@ -1,0 +1,776 @@
+//! Talking to Telegram as a bot, over its own protocol (MTProto).
+//!
+//! Every request goes through [`Tg::call`], which waits as long as Telegram
+//! asks, opens lost connections again and tells what can't be helped from what
+//! passes by itself.
+
+use crate::model::now;
+use grammers_mtsender::{ConnectionParams, InvocationError, NoRetries, RpcError, SenderPool, SenderPoolFatHandle};
+use grammers_session::storages::MemorySession;
+use grammers_session::types::DcOption;
+use grammers_session::updates::UpdatesLike;
+use grammers_session::{Session, SessionData};
+use grammers_tl_types as tl;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::Relaxed};
+use std::time::{Duration, Instant};
+use tl::enums as e;
+use tl::functions as f;
+use tl::Identifiable;
+use tl::types as t;
+use tokio::sync::{mpsc, watch};
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Creds {
+    pub api_id: i32,
+    pub api_hash: String,
+    pub bot_token: String,
+}
+
+/// The logged-in connection, kept so that starting again doesn't sign in anew
+/// (Telegram limits how often a bot may).
+#[derive(Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct Login {
+    pub home: i32,
+    /// Datacentre and its key, as base64.
+    pub keys: Vec<(i32, String)>,
+}
+
+/// What won't get better by trying again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Trouble {
+    /// The API ID or hash is wrong.
+    BadApi,
+    /// The bot's token is wrong, replaced or the bot is gone.
+    BadBot,
+    /// The bot isn't in the channel, or the channel is gone.
+    NoChannel,
+    /// It's there, but may not do what's needed.
+    NoRights,
+}
+
+impl std::fmt::Display for Trouble {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Trouble::BadApi => "Telegram doesn't accept the API ID and hash. Check both at my.telegram.org.",
+            Trouble::BadBot => "Telegram doesn't accept the bot token. It may have been replaced, or the bot was removed.",
+            Trouble::NoChannel => "The bot can't reach the channel. Check that it's still an admin there.",
+            Trouble::NoRights => "The bot may not do this in the channel. It needs to post, edit and delete messages.",
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Error {
+    Trouble(Trouble),
+    /// No connection within the time given.
+    Offline(String),
+    Rpc(RpcError),
+    /// An answer that makes no sense.
+    Odd(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Trouble(t) => t.fmt(f),
+            Error::Offline(why) => write!(f, "No connection to Telegram ({why})"),
+            Error::Rpc(e) => write!(f, "Telegram said no: {}", e.name),
+            Error::Odd(s) => write!(f, "Telegram sent something unexpected: {s}"),
+        }
+    }
+}
+impl std::error::Error for Error {}
+pub type Result<T> = std::result::Result<T, Error>;
+
+fn odd<T>(s: impl std::fmt::Debug) -> Result<T> {
+    let mut s = format!("{s:?}");
+    s.truncate(s.char_indices().nth(200).map_or(s.len(), |c| c.0));
+    Err(Error::Odd(s))
+}
+
+fn sort_out(e: RpcError) -> Error {
+    let has = |l: &[&str]| l.iter().any(|n| e.is(n));
+    if has(&["API_ID_INVALID", "API_ID_PUBLISHED_FLOOD"]) {
+        Error::Trouble(Trouble::BadApi)
+    } else if has(&["ACCESS_TOKEN_*", "AUTH_KEY_UNREGISTERED", "SESSION_REVOKED", "SESSION_EXPIRED", "USER_DEACTIVATED*", "AUTH_KEY_INVALID"]) {
+        Error::Trouble(Trouble::BadBot)
+    } else if has(&["CHANNEL_PRIVATE", "CHANNEL_INVALID", "CHAT_ID_INVALID", "PEER_ID_INVALID", "USER_NOT_PARTICIPANT", "CHANNEL_PUBLIC_GROUP_NA"]) {
+        Error::Trouble(Trouble::NoChannel)
+    } else if has(&["CHAT_ADMIN_REQUIRED", "CHAT_WRITE_FORBIDDEN", "MESSAGE_DELETE_FORBIDDEN", "CHAT_SEND_*", "RIGHT_FORBIDDEN", "USER_BANNED_IN_CHANNEL"]) {
+        Error::Trouble(Trouble::NoRights)
+    } else {
+        Error::Rpc(e)
+    }
+}
+
+/// One connection of its own. More of them carry more at once.
+struct Link {
+    session: Arc<MemorySession>,
+    api_id: i32,
+    live: Mutex<Live>,
+    /// Datacentres this login was brought to.
+    brought: tokio::sync::Mutex<Vec<i32>>,
+}
+
+struct Live {
+    turn: u64,
+    pool: SenderPoolFatHandle,
+    task: tokio::task::JoinHandle<()>,
+}
+
+fn open_pool(session: &Arc<MemorySession>, api_id: i32, updates: Option<mpsc::UnboundedSender<UpdatesLike>>) -> (SenderPoolFatHandle, tokio::task::JoinHandle<()>) {
+    let mut params = ConnectionParams::default();
+    params.device_model = "Teleshelf".into();
+    params.app_version = env!("CARGO_PKG_VERSION").into();
+    params.retry_policy = Box::new(NoRetries);
+    let pool = SenderPool::with_configuration(session.clone(), api_id, params);
+    let (runner, mut from) = (pool.runner, pool.updates);
+    let task = tokio::spawn(async move {
+        let run = runner.run();
+        tokio::pin!(run);
+        loop {
+            tokio::select! {
+                _ = &mut run => return,
+                u = from.recv() => match (u, &updates) {
+                    (Some(u), Some(to)) => { let _ = to.send(u); }
+                    (Some(_), None) => {}
+                    (None, _) => { run.await; return }
+                }
+            }
+        }
+    });
+    (pool.handle, task)
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.live.lock().task.abort();
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Doc {
+    id: i64,
+    hash: i64,
+    reference: Vec<u8>,
+    dc: i32,
+    pub size: u64,
+    pub name: String,
+}
+
+impl Doc {
+    #[cfg(any(test, debug_assertions))]
+    pub fn pretend(size: u64, name: &str) -> Doc {
+        Doc { id: 0, hash: 0, reference: vec![], dc: 0, size, name: name.into() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Message {
+    pub id: i32,
+    pub text: String,
+    pub doc: Option<Doc>,
+}
+
+/// A document on its way up.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Upload {
+    pub file: i64,
+    pub bytes: u64,
+}
+
+impl Upload {
+    pub fn blocks(&self) -> i32 {
+        self.bytes.div_ceil(crate::crypto::BLOCK as u64) as i32
+    }
+    /// Telegram has two ways, and wants the second above 10 MB.
+    fn big(&self) -> bool {
+        self.bytes > 10 << 20
+    }
+}
+
+/// How things stand, for the window to show.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Status {
+    pub offline: bool,
+    /// Telegram asked for a pause until then (milliseconds since 1970).
+    pub paused_until: i64,
+    pub trouble: Option<Trouble>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Channel {
+    pub id: i64,
+    pub title: String,
+}
+
+/// How long to keep trying without a connection.
+#[derive(Clone, Copy)]
+pub enum Patience {
+    /// Someone is waiting for it.
+    For(Duration),
+    /// It can wait for tomorrow.
+    Endless,
+}
+
+pub struct Tg {
+    creds: Creds,
+    main: Link,
+    movers: Vec<Link>,
+    next: AtomicU64,
+    pub me: Mutex<String>,
+    channel: Mutex<Option<(i64, i64)>>,
+    docs: Mutex<HashMap<i32, Doc>>,
+    /// Which kinds of requests have to wait, and until when.
+    gates: Mutex<HashMap<u32, Instant>>,
+    status: watch::Sender<Status>,
+    heard: Mutex<Option<mpsc::UnboundedReceiver<UpdatesLike>>>,
+    /// The newest message seen.
+    pub top: AtomicI32,
+    closing: AtomicBool,
+}
+
+/// Connections for moving files. One alone carries about a third of what four
+/// do on a long line.
+const MOVERS: usize = 4;
+
+impl Tg {
+    /// Doesn't connect yet.
+    pub fn new(creds: Creds, login: Option<Login>) -> Arc<Tg> {
+        use base64::Engine;
+        let fresh = || {
+            let mut d = SessionData::default();
+            if let Some(l) = &login {
+                d.home_dc = l.home;
+                for (dc, k) in &l.keys {
+                    let key = base64::engine::general_purpose::STANDARD.decode(k).ok().and_then(|k| <[u8; 256]>::try_from(k).ok());
+                    if let Some(o) = d.dc_options.get_mut(dc) {
+                        o.auth_key = key;
+                    }
+                }
+            }
+            Arc::new(MemorySession::from(d))
+        };
+        let (tx, rx) = mpsc::unbounded_channel();
+        let link = |updates: Option<mpsc::UnboundedSender<UpdatesLike>>| {
+            let session = fresh();
+            let (pool, task) = open_pool(&session, creds.api_id, updates);
+            Link { session, api_id: creds.api_id, live: Mutex::new(Live { turn: 0, pool, task }), brought: Default::default() }
+        };
+        Arc::new(Tg {
+            main: link(Some(tx)),
+            movers: (0..MOVERS).map(|_| link(None)).collect(),
+            creds,
+            next: AtomicU64::new(0),
+            me: Default::default(),
+            channel: Mutex::new(None),
+            docs: Default::default(),
+            gates: Default::default(),
+            status: watch::channel(Status::default()).0,
+            heard: Mutex::new(Some(rx)),
+            top: AtomicI32::new(0),
+            closing: AtomicBool::new(false),
+        })
+    }
+
+    pub fn status(&self) -> watch::Receiver<Status> {
+        self.status.subscribe()
+    }
+
+    fn set_status(&self, f: impl Fn(&mut Status)) {
+        self.status.send_if_modified(|s| {
+            let was = s.clone();
+            f(s);
+            *s != was
+        });
+    }
+
+    fn reset(&self, link: &Link, turn: u64) {
+        let mut live = link.live.lock();
+        if live.turn == turn {
+            live.task.abort();
+            // Updates are only needed while setting up, on a connection that
+            // has just been made.
+            let (pool, task) = open_pool(&link.session, link.api_id, None);
+            *live = Live { turn: turn + 1, pool, task };
+        }
+    }
+
+    async fn call<R: tl::RemoteCall + tl::Identifiable>(&self, link: &Link, dc: Option<i32>, req: &R, limit: Duration, patience: Patience) -> Result<R::Return> {
+        let began = Instant::now();
+        let (mut lost, mut hiccups, mut signed_in) = (0u32, 0, false);
+        loop {
+            let until = self.gates.lock().get(&R::CONSTRUCTOR_ID).copied();
+            if let Some(wait) = until.and_then(|u| u.checked_duration_since(Instant::now())) {
+                if let Patience::For(p) = patience
+                    && began.elapsed() + wait > p
+                {
+                    return Err(Error::Offline(format!("Telegram asked for a pause of {} s", wait.as_secs())));
+                }
+                tokio::time::sleep(wait).await;
+                continue;
+            }
+            let (turn, pool) = {
+                let l = link.live.lock();
+                (l.turn, l.pool.clone())
+            };
+            let to = dc.unwrap_or_else(|| link.session.home_dc_id().unwrap_or(2));
+            let why = match tokio::time::timeout(limit, pool.invoke_in_dc(to, req)).await {
+                Ok(Ok(v)) => {
+                    self.set_status(|s| {
+                        s.offline = false;
+                        s.trouble = None;
+                    });
+                    return Ok(v);
+                }
+                Ok(Err(InvocationError::Rpc(err))) if err.code == 420 => {
+                    let secs = err.value.unwrap_or(5) as u64;
+                    if err.name.contains("PREMIUM") {
+                        // Only slows down files, and says for how long.
+                        tokio::time::sleep(Duration::from_secs(secs.min(60))).await;
+                        continue;
+                    }
+                    let until = Instant::now() + Duration::from_secs(secs) + Duration::from_millis(500);
+                    self.gates.lock().insert(R::CONSTRUCTOR_ID, until);
+                    let at = now() + secs as i64 * 1000;
+                    self.set_status(|s| s.paused_until = s.paused_until.max(at));
+                    continue;
+                }
+                Ok(Err(InvocationError::Rpc(err))) if err.code >= 500 || err.code < 0 || err.is("TIMEOUT") || err.is("*_CALL_FAIL") => {
+                    hiccups += 1;
+                    if hiccups > 6 {
+                        return Err(Error::Rpc(err));
+                    }
+                    tokio::time::sleep(Duration::from_millis(400 << hiccups)).await;
+                    continue;
+                }
+                Ok(Err(InvocationError::Rpc(err))) if err.is("AUTH_KEY_UNREGISTERED") && !signed_in && R::CONSTRUCTOR_ID != f::auth::ImportBotAuthorization::CONSTRUCTOR_ID => {
+                    signed_in = true;
+                    let home = link.session.home_dc_id().unwrap_or(2);
+                    if to != home {
+                        Box::pin(self.bring(link, to)).await?;
+                    } else {
+                        Box::pin(self.sign_in(link)).await?;
+                    }
+                    continue;
+                }
+                Ok(Err(InvocationError::Rpc(err))) => {
+                    self.set_status(|s| s.offline = false);
+                    let e = sort_out(err);
+                    if let Error::Trouble(t) = e {
+                        self.set_status(|s| s.trouble = Some(t));
+                    }
+                    return Err(e);
+                }
+                Ok(Err(e)) => e.to_string(),
+                Err(_) => "no answer".into(),
+            };
+            if self.closing.load(Relaxed) {
+                return Err(Error::Offline("closing".into()));
+            }
+            self.reset(link, turn);
+            lost += 1;
+            if lost > 1 {
+                self.set_status(|s| s.offline = true);
+            }
+            let wait = Duration::from_millis((250u64 << lost.min(7)).min(20_000));
+            if let Patience::For(p) = patience
+                && began.elapsed() + wait > p
+            {
+                return Err(Error::Offline(why));
+            }
+            tokio::time::sleep(wait).await;
+        }
+    }
+
+    async fn ask<R: tl::RemoteCall + tl::Identifiable>(&self, req: &R, patience: Patience) -> Result<R::Return> {
+        self.call(&self.main, None, req, Duration::from_secs(30), patience).await
+    }
+
+    fn mover(&self) -> &Link {
+        &self.movers[self.next.fetch_add(1, Relaxed) as usize % self.movers.len()]
+    }
+
+    /// Signs in with the bot's token on this connection.
+    async fn sign_in(&self, link: &Link) -> Result<()> {
+        let req = f::auth::ImportBotAuthorization { flags: 0, api_id: self.creds.api_id, api_hash: self.creds.api_hash.clone(), bot_auth_token: self.creds.bot_token.clone() };
+        for _ in 0..3 {
+            match self.call(link, None, &req, Duration::from_secs(30), Patience::For(Duration::from_secs(40))).await {
+                Ok(e::auth::Authorization::Authorization(a)) => {
+                    if let e::User::User(u) = a.user {
+                        *self.me.lock() = u.username.unwrap_or_default();
+                    }
+                    return Ok(());
+                }
+                Ok(other) => return odd(other),
+                Err(Error::Rpc(e)) if e.code == 303 => {
+                    let dc = e.value.unwrap_or(2) as i32;
+                    let _ = link.session.set_home_dc_id(dc).await;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        odd("sent from one datacentre to the next")
+    }
+
+    /// Brings the login to another datacentre, where some files may be.
+    async fn bring(&self, link: &Link, dc: i32) -> Result<()> {
+        let mut brought = link.brought.lock().await;
+        if brought.contains(&dc) {
+            return Ok(());
+        }
+        let short = Patience::For(Duration::from_secs(40));
+        let e::auth::ExportedAuthorization::Authorization(a) = self.call(link, None, &f::auth::ExportAuthorization { dc_id: dc }, Duration::from_secs(20), short).await?;
+        self.call(link, Some(dc), &f::auth::ImportAuthorization { id: a.id, bytes: a.bytes }, Duration::from_secs(20), short).await?;
+        brought.push(dc);
+        Ok(())
+    }
+
+    /// Makes sure we're logged in; signs in only if the kept login is no good.
+    pub async fn connect(&self, patience: Patience) -> Result<()> {
+        let kept = self.main.session.home_dc_id().ok().and_then(|h| self.main.session.dc_option(h).ok().flatten()).is_some_and(|o| o.auth_key.is_some());
+        if !kept {
+            self.sign_in(&self.main).await?;
+        }
+        // Signs in by itself if it has to; tells who we are either way.
+        let me = self.ask(&f::users::GetUsers { id: vec![e::InputUser::UserSelf] }, patience).await?;
+        if let Some(e::User::User(u)) = me.into_iter().next() {
+            *self.me.lock() = u.username.unwrap_or_default();
+        }
+        self.share_login().await;
+        Ok(())
+    }
+
+    /// The movers use the same login as the main connection.
+    async fn share_login(&self) {
+        let Ok(home) = self.main.session.home_dc_id() else { return };
+        let Ok(Some(o)) = self.main.session.dc_option(home) else { return };
+        for m in &self.movers {
+            let has = m.session.dc_option(home).ok().flatten().is_some_and(|x| x.auth_key == o.auth_key);
+            if !has {
+                let _ = m.session.set_home_dc_id(home).await;
+                let _ = m.session.set_dc_option(&o).await;
+            }
+        }
+    }
+
+    /// For [`Tg::new`] next time.
+    pub fn login(&self) -> Login {
+        use base64::Engine;
+        let home = self.main.session.home_dc_id().unwrap_or(2);
+        let key = |dc| -> Option<DcOption> { self.main.session.dc_option(dc).ok().flatten() };
+        // Only the home one: the others belong to one connection each.
+        let keys = key(home).and_then(|o| o.auth_key).map(|k| (home, base64::engine::general_purpose::STANDARD.encode(k)));
+        Login { home, keys: keys.into_iter().collect() }
+    }
+
+    // ---- the channel ----
+
+    fn input_channel(&self) -> Result<e::InputChannel> {
+        let (id, hash) = self.channel.lock().ok_or(Error::Trouble(Trouble::NoChannel))?;
+        Ok(t::InputChannel { channel_id: id, access_hash: hash }.into())
+    }
+    fn peer(&self) -> Result<e::InputPeer> {
+        let (id, hash) = self.channel.lock().ok_or(Error::Trouble(Trouble::NoChannel))?;
+        Ok(t::InputPeerChannel { channel_id: id, access_hash: hash }.into())
+    }
+
+    /// Checks the channel and what the bot may do there, and uses it from now on.
+    pub async fn use_channel(&self, id: i64, patience: Patience) -> Result<Channel> {
+        // Bots may leave out the hash.
+        let r = self.ask(&f::channels::GetChannels { id: vec![t::InputChannel { channel_id: id, access_hash: 0 }.into()] }, patience).await?;
+        let chats = match r {
+            e::messages::Chats::Chats(c) => c.chats,
+            e::messages::Chats::Slice(c) => c.chats,
+        };
+        let Some(e::Chat::Channel(c)) = chats.into_iter().next() else { return Err(Error::Trouble(Trouble::NoChannel)) };
+        if c.left {
+            return Err(Error::Trouble(Trouble::NoChannel));
+        }
+        let may = match &c.admin_rights {
+            Some(e::ChatAdminRights::Rights(r)) => (r.post_messages || !c.broadcast) && r.delete_messages && (r.edit_messages || !c.broadcast),
+            None => false,
+        };
+        if !may {
+            return Err(Error::Trouble(Trouble::NoRights));
+        }
+        *self.channel.lock() = Some((id, c.access_hash.unwrap_or(0)));
+        Ok(Channel { id, title: c.title })
+    }
+
+    /// Waits until the bot hears of a channel: it was added to one, or
+    /// something was posted in one it's in.
+    pub async fn hear_channel(&self) -> Result<Channel> {
+        let Some(mut rx) = self.heard.lock().take() else { return odd("already listening") };
+        let found = loop {
+            // Without this, nothing is sent our way.
+            self.ask(&f::updates::GetState {}, Patience::Endless).await?;
+            let next = tokio::time::timeout(Duration::from_secs(60), rx.recv()).await;
+            let Ok(Some(u)) = next else {
+                if next.is_ok() {
+                    // The connection was replaced; its updates don't come here.
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+                continue;
+            };
+            let UpdatesLike::Updates(u) = u else { continue };
+            let chats = match u {
+                e::Updates::Updates(u) => u.chats,
+                e::Updates::Combined(u) => u.chats,
+                _ => continue,
+            };
+            if let Some(c) = chats.into_iter().find_map(|c| if let e::Chat::Channel(c) = c { (!c.left).then_some(c) } else { None }) {
+                break Channel { id: c.id, title: c.title };
+            }
+        };
+        *self.heard.lock() = Some(rx);
+        Ok(found)
+    }
+
+    fn message(m: e::Message) -> Option<Message> {
+        let e::Message::Message(m) = m else { return None };
+        let doc = match m.media {
+            Some(e::MessageMedia::Document(d)) => match d.document {
+                Some(e::Document::Document(d)) => {
+                    let name = d.attributes.iter().find_map(|a| if let e::DocumentAttribute::Filename(n) = a { Some(n.file_name.clone()) } else { None });
+                    Some(Doc { id: d.id, hash: d.access_hash, reference: d.file_reference, dc: d.dc_id, size: d.size as u64, name: name.unwrap_or_default() })
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        Some(Message { id: m.id, text: m.message, doc })
+    }
+
+    fn remember(&self, m: &Message) {
+        self.top.fetch_max(m.id, Relaxed);
+        let mut docs = self.docs.lock();
+        if docs.len() > 4000 {
+            docs.clear();
+        }
+        if let Some(d) = &m.doc {
+            docs.insert(m.id, d.clone());
+        }
+    }
+
+    async fn some_messages(&self, ids: Vec<e::InputMessage>, patience: Patience) -> Result<Vec<Message>> {
+        let r = self.ask(&f::channels::GetMessages { channel: self.input_channel()?, id: ids }, patience).await?;
+        let list = match r {
+            e::messages::Messages::Messages(m) => m.messages,
+            e::messages::Messages::Slice(m) => m.messages,
+            e::messages::Messages::ChannelMessages(m) => m.messages,
+            e::messages::Messages::NotModified(_) => vec![],
+        };
+        let list: Vec<Message> = list.into_iter().filter_map(Tg::message).collect();
+        list.iter().for_each(|m| self.remember(m));
+        Ok(list)
+    }
+
+    /// At most 100 at a time; those that are gone are left out.
+    pub async fn messages(&self, ids: &[i32], patience: Patience) -> Result<Vec<Message>> {
+        self.some_messages(ids.iter().map(|&id| t::InputMessageId { id }.into()).collect(), patience).await
+    }
+
+    pub async fn pinned(&self, patience: Patience) -> Result<Option<Message>> {
+        Ok(self.some_messages(vec![e::InputMessage::Pinned], patience).await?.into_iter().next())
+    }
+
+    /// Finds the newest message by posting one and taking it back.
+    pub async fn newest(&self) -> Result<i32> {
+        let req = f::messages::SendMessage {
+            no_webpage: true,
+            silent: true,
+            background: false,
+            clear_draft: false,
+            noforwards: false,
+            update_stickersets_order: false,
+            invert_media: false,
+            allow_paid_floodskip: false,
+            peer: self.peer()?,
+            reply_to: None,
+            message: "…".into(),
+            random_id: i64::from_le_bytes(crate::crypto::random()),
+            reply_markup: None,
+            entities: None,
+            schedule_date: None,
+            schedule_repeat_period: None,
+            send_as: None,
+            quick_reply_shortcut: None,
+            effect: None,
+            allow_paid_stars: None,
+            suggested_post: None,
+            rich_message: None,
+        };
+        let u = self.ask(&req, Patience::Endless).await?;
+        let Some(m) = Tg::sent(u) else { return odd("no message came back") };
+        self.top.fetch_max(m, Relaxed);
+        self.delete(&[m]).await?;
+        Ok(m)
+    }
+
+    fn sent(u: e::Updates) -> Option<i32> {
+        let list = match u {
+            e::Updates::Updates(u) => u.updates,
+            e::Updates::Combined(u) => u.updates,
+            e::Updates::UpdateShort(u) => vec![u.update],
+            e::Updates::UpdateShortSentMessage(m) => return Some(m.id),
+            _ => return None,
+        };
+        list.into_iter().find_map(|u| match u {
+            e::Update::NewChannelMessage(m) => Some(m.message.id()),
+            e::Update::MessageId(m) => Some(m.id),
+            _ => None,
+        })
+    }
+
+    pub async fn upload_block(&self, up: &Upload, n: i32, bytes: Vec<u8>) -> Result<()> {
+        // Even at 10 KB/s for each of four at once on a connection.
+        let limit = Duration::from_secs(200);
+        let ok = if up.big() {
+            self.call(self.mover(), None, &f::upload::SaveBigFilePart { file_id: up.file, file_part: n, file_total_parts: up.blocks(), bytes }, limit, Patience::Endless).await?
+        } else {
+            self.call(self.mover(), None, &f::upload::SaveFilePart { file_id: up.file, file_part: n, bytes }, limit, Patience::Endless).await?
+        };
+        if ok { Ok(()) } else { odd("a block wasn't kept") }
+    }
+
+    /// Posts an uploaded document. The same `random` never posts twice.
+    pub async fn send(&self, up: &Upload, name: &str, caption: &str, random: i64) -> Result<Message> {
+        let file: e::InputFile = if up.big() { t::InputFileBig { id: up.file, parts: up.blocks(), name: name.into() }.into() } else { t::InputFile { id: up.file, parts: up.blocks(), name: name.into(), md5_checksum: String::new() }.into() };
+        let media = t::InputMediaUploadedDocument {
+            nosound_video: false,
+            force_file: true,
+            spoiler: false,
+            file,
+            thumb: None,
+            mime_type: "application/octet-stream".into(),
+            attributes: vec![t::DocumentAttributeFilename { file_name: name.into() }.into()],
+            stickers: None,
+            video_cover: None,
+            video_timestamp: None,
+            ttl_seconds: None,
+        };
+        let req = f::messages::SendMedia {
+            silent: true,
+            background: false,
+            clear_draft: false,
+            noforwards: false,
+            update_stickersets_order: false,
+            invert_media: false,
+            allow_paid_floodskip: false,
+            peer: self.peer()?,
+            reply_to: None,
+            media: media.into(),
+            message: caption.into(),
+            random_id: random,
+            reply_markup: None,
+            entities: None,
+            schedule_date: None,
+            schedule_repeat_period: None,
+            send_as: None,
+            quick_reply_shortcut: None,
+            effect: None,
+            allow_paid_stars: None,
+            suggested_post: None,
+        };
+        let from = self.top.load(Relaxed);
+        // Big files take Telegram a moment to put together.
+        match self.call(&self.main, None, &req, Duration::from_secs(120), Patience::Endless).await {
+            Ok(u) => {
+                let Some(id) = Tg::sent(u) else { return odd("no message came back") };
+                match self.messages(&[id], Patience::Endless).await?.pop() {
+                    Some(m) => Ok(m),
+                    None => odd("the message is gone"),
+                }
+            }
+            // It got there, but the answer was lost on the way.
+            Err(Error::Rpc(e)) if e.is("RANDOM_ID_DUPLICATE") => {
+                for step in 0..20 {
+                    let ids: Vec<i32> = (1..=100).map(|i| from + step * 100 + i).collect();
+                    if let Some(m) = self.messages(&ids, Patience::Endless).await?.into_iter().find(|m| m.text == caption) {
+                        return Ok(m);
+                    }
+                }
+                odd("the message can't be found")
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `at` has to be a multiple of 4096. Shorter only at the end.
+    pub async fn read(&self, msg: i32, at: u64, len: usize, patience: Patience) -> Result<Vec<u8>> {
+        debug_assert!(at % 4096 == 0 && len <= crate::crypto::BLOCK);
+        let known = self.docs.lock().get(&msg).cloned();
+        let mut doc = match known {
+            Some(d) => d,
+            None => self.fetch_doc(msg, patience).await?,
+        };
+        let link = self.mover();
+        let mut renewed = false;
+        loop {
+            let location = t::InputDocumentFileLocation { id: doc.id, access_hash: doc.hash, file_reference: doc.reference.clone(), thumb_size: String::new() };
+            let req = f::upload::GetFile { precise: true, cdn_supported: false, location: location.into(), offset: at as i64, limit: aligned_len(len) };
+            match self.call(link, Some(doc.dc), &req, Duration::from_secs(90), patience).await {
+                Ok(e::upload::File::File(f)) => {
+                    let mut b = f.bytes;
+                    b.truncate(len);
+                    return Ok(b);
+                }
+                Ok(other) => return odd(other),
+                Err(Error::Rpc(e)) if (e.name.starts_with("FILE_REFERENCE") || e.is("FILE_ID_INVALID")) && !renewed => {
+                    renewed = true;
+                    doc = self.fetch_doc(msg, patience).await?;
+                }
+                Err(Error::Rpc(e)) if e.code == 303 => doc.dc = e.value.unwrap_or(2) as i32,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    async fn fetch_doc(&self, msg: i32, patience: Patience) -> Result<Doc> {
+        self.docs.lock().remove(&msg);
+        match self.messages(&[msg], patience).await?.pop().and_then(|m| m.doc) {
+            Some(d) => Ok(d),
+            None => Err(Error::Odd(format!("message {msg} is no longer in the channel"))),
+        }
+    }
+
+    pub async fn delete(&self, ids: &[i32]) -> Result<()> {
+        for ids in ids.chunks(100) {
+            self.ask(&f::channels::DeleteMessages { channel: self.input_channel()?, id: ids.to_vec() }, Patience::Endless).await?;
+            let mut docs = self.docs.lock();
+            ids.iter().for_each(|i| {
+                docs.remove(i);
+            });
+        }
+        Ok(())
+    }
+
+    pub async fn pin(&self, id: i32, on: bool) -> Result<()> {
+        let req = f::messages::UpdatePinnedMessage { silent: true, unpin: !on, pm_oneside: false, peer: self.peer()?, id };
+        match self.ask(&req, Patience::Endless).await {
+            // Telegram posts a notice about it, which only clutters the channel.
+            Ok(u) => match Tg::sent(u) {
+                Some(notice) if notice != id => self.delete(&[notice]).await,
+                _ => Ok(()),
+            },
+            Err(Error::Rpc(e)) if e.is("CHAT_NOT_MODIFIED") => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn close(&self) {
+        self.closing.store(true, Relaxed);
+        for l in self.movers.iter().chain([&self.main]) {
+            l.live.lock().pool.quit();
+        }
+    }
+}
+
+fn aligned_len(len: usize) -> i32 {
+    (len.div_ceil(4096) * 4096) as i32
+}

@@ -1,0 +1,186 @@
+//! A channel in a folder, for tests and for trying the window without
+//! Telegram. It can be slow, lose the connection and refuse things.
+
+use crate::crypto::BLOCK;
+use crate::tg::{Doc, Error, Message, Patience, Result, Status, Upload};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::time::Duration;
+use tokio::sync::watch;
+
+#[derive(Default, Serialize, Deserialize)]
+struct Book {
+    next: i32,
+    pinned: Vec<i32>,
+    /// Text, document size, name, random id.
+    messages: HashMap<i32, (String, Option<u64>, String, i64)>,
+}
+
+pub struct Fake {
+    dir: PathBuf,
+    book: Mutex<Book>,
+    blocks: Mutex<HashMap<(i64, i32), Vec<u8>>>,
+    status: watch::Sender<Status>,
+    pub offline: AtomicBool,
+    /// Milliseconds each request takes.
+    pub slow: AtomicU64,
+    /// Bytes a second, all together; 0 for as fast as it goes.
+    pub speed: AtomicU64,
+    lane: tokio::sync::Mutex<()>,
+    /// Forget the uploaded blocks this many times before posting.
+    pub forget: AtomicU32,
+    /// Post, but lose the answer, this many times.
+    pub lose: AtomicU32,
+    pub sent: AtomicU64,
+    pub given: AtomicU64,
+}
+
+impl Fake {
+    pub fn new(dir: PathBuf) -> Arc<Fake> {
+        std::fs::create_dir_all(&dir).expect("a folder for the pretend channel");
+        let book = std::fs::read(dir.join("book.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Book { next: 1, ..Default::default() });
+        Arc::new(Fake { dir, book: Mutex::new(book), blocks: Default::default(), status: watch::channel(Status::default()).0, offline: Default::default(), slow: Default::default(), speed: Default::default(), lane: Default::default(), forget: Default::default(), lose: Default::default(), sent: Default::default(), given: Default::default() })
+    }
+    fn save(&self, b: &Book) {
+        std::fs::write(self.dir.join("book.json"), serde_json::to_vec(b).expect("json")).expect("saving");
+    }
+    pub fn status(&self) -> watch::Receiver<Status> {
+        self.status.subscribe()
+    }
+    pub fn set_status(&self, s: Status) {
+        self.status.send_replace(s);
+    }
+    pub fn count(&self) -> usize {
+        self.book.lock().messages.len()
+    }
+    pub fn ids(&self) -> Vec<i32> {
+        let mut v: Vec<i32> = self.book.lock().messages.keys().copied().collect();
+        v.sort();
+        v
+    }
+    pub fn doc_path(&self, id: i32) -> PathBuf {
+        self.dir.join(format!("{id}.doc"))
+    }
+
+    async fn trip(&self, bytes: usize, p: Patience) -> Result<()> {
+        let began = std::time::Instant::now();
+        tokio::time::sleep(Duration::from_millis(self.slow.load(Relaxed))).await;
+        let speed = self.speed.load(Relaxed);
+        if speed > 0 && bytes > 0 {
+            let _l = self.lane.lock().await;
+            tokio::time::sleep(Duration::from_secs_f64(bytes as f64 / speed as f64)).await;
+        }
+        while self.offline.load(Relaxed) {
+            self.status.send_if_modified(|s| !std::mem::replace(&mut s.offline, true));
+            if matches!(p, Patience::For(d) if began.elapsed() > d) {
+                return Err(Error::Offline("pretend".into()));
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        self.status.send_if_modified(|s| std::mem::replace(&mut s.offline, false));
+        Ok(())
+    }
+
+    fn message(id: i32, m: &(String, Option<u64>, String, i64)) -> Message {
+        Message { id, text: m.0.clone(), doc: m.1.map(|size| Doc::pretend(size, &m.2)) }
+    }
+
+    pub async fn upload_block(&self, up: &Upload, n: i32, bytes: Vec<u8>) -> Result<()> {
+        self.trip(bytes.len(), Patience::Endless).await?;
+        let last = n == up.blocks() - 1;
+        assert!(n < up.blocks() && (bytes.len() == BLOCK || last), "block {n} of {} has {} bytes", up.blocks(), bytes.len());
+        self.sent.fetch_add(bytes.len() as u64, Relaxed);
+        self.blocks.lock().insert((up.file, n), bytes);
+        Ok(())
+    }
+
+    pub async fn send(&self, up: &Upload, name: &str, caption: &str, random: i64) -> Result<Message> {
+        self.trip(0, Patience::Endless).await?;
+        assert!(caption.len() <= 1024 && up.bytes <= 2000 << 20);
+        let no = |name: &str, value| Err(Error::Rpc(grammers_mtsender::RpcError { code: 400, name: name.into(), value, caused_by: None }));
+        let mut book = self.book.lock();
+        if let Some((id, m)) = book.messages.iter().find(|(_, m)| m.3 == random) {
+            return Ok(Fake::message(*id, m));
+        }
+        let mut blocks = self.blocks.lock();
+        if self.forget.load(Relaxed) > 0 {
+            self.forget.fetch_sub(1, Relaxed);
+            blocks.retain(|k, _| k.0 != up.file);
+        }
+        let mut doc = Vec::with_capacity(up.bytes as usize);
+        for n in 0..up.blocks() {
+            let Some(b) = blocks.get(&(up.file, n)) else { return no("FILE_PART_MISSING", Some(n as u32)) };
+            doc.extend_from_slice(b);
+        }
+        assert_eq!(doc.len() as u64, up.bytes);
+        blocks.retain(|k, _| k.0 != up.file);
+        let id = book.next;
+        book.next += 1;
+        std::fs::write(self.doc_path(id), doc).expect("saving");
+        let m = (caption.to_string(), Some(up.bytes), name.to_string(), random);
+        let out = Fake::message(id, &m);
+        book.messages.insert(id, m);
+        self.save(&book);
+        Ok(out)
+    }
+
+    pub async fn messages(&self, ids: &[i32], p: Patience) -> Result<Vec<Message>> {
+        assert!(ids.len() <= 100);
+        self.trip(0, p).await?;
+        let book = self.book.lock();
+        Ok(ids.iter().filter_map(|id| Some(Fake::message(*id, book.messages.get(id)?))).collect())
+    }
+
+    pub async fn read(&self, msg: i32, at: u64, len: usize, p: Patience) -> Result<Vec<u8>> {
+        assert!(at % 4096 == 0 && len <= BLOCK && at / (1 << 20) == (at + len as u64 - 1) / (1 << 20), "{at} {len}");
+        self.trip(len, p).await?;
+        self.given.fetch_add(len as u64, Relaxed);
+        use std::os::unix::fs::FileExt;
+        let Ok(f) = std::fs::File::open(self.doc_path(msg)) else { return Err(Error::Odd("gone".into())) };
+        let mut b = vec![0; len];
+        let n = f.read_at(&mut b, at).expect("reading");
+        b.truncate(n);
+        Ok(b)
+    }
+
+    pub async fn delete(&self, ids: &[i32]) -> Result<()> {
+        self.trip(0, Patience::Endless).await?;
+        let mut book = self.book.lock();
+        for id in ids {
+            book.messages.remove(id);
+            book.pinned.retain(|p| p != id);
+            let _ = std::fs::remove_file(self.doc_path(*id));
+        }
+        self.save(&book);
+        Ok(())
+    }
+
+    pub async fn pin(&self, id: i32, on: bool) -> Result<()> {
+        self.trip(0, Patience::Endless).await?;
+        let mut book = self.book.lock();
+        book.pinned.retain(|p| *p != id);
+        if on {
+            book.pinned.push(id);
+        }
+        self.save(&book);
+        Ok(())
+    }
+
+    pub async fn pinned(&self, p: Patience) -> Result<Option<Message>> {
+        self.trip(0, p).await?;
+        let book = self.book.lock();
+        Ok(book.pinned.last().and_then(|id| Some(Fake::message(*id, book.messages.get(id)?))))
+    }
+
+    pub async fn newest(&self) -> Result<i32> {
+        self.trip(0, Patience::Endless).await?;
+        let mut book = self.book.lock();
+        book.next += 1;
+        Ok(book.next - 1)
+    }
+    pub fn close(&self) {}
+}

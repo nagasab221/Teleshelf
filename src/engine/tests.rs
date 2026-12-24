@@ -1,0 +1,492 @@
+use super::*;
+use crate::crypto::BLOCK_PLAIN;
+use crate::fake::Fake;
+use std::os::unix::fs::FileExt;
+
+struct Pc {
+    dir: tempfile::TempDir,
+    e: Arc<Engine>,
+}
+
+fn noise(n: usize) -> Vec<u8> {
+    let mut x = 0x2545F4914F6CDD1Du64 ^ u64::from_le_bytes(crate::crypto::random());
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .collect()
+}
+
+fn engine(dir: &Path, fake: &Arc<Fake>, key: &RecoveryKey) -> Arc<Engine> {
+    // Parts of three blocks, so that small files have several.
+    Engine::open(dir, key, Remote::Fake(fake.clone()), 1, Limits::default(), 3).unwrap()
+}
+
+fn pc(fake: &Arc<Fake>, key: &RecoveryKey) -> Pc {
+    let dir = crate::test_dir();
+    let e = engine(dir.path(), fake, key);
+    e.start();
+    Pc { dir, e }
+}
+
+async fn until(what: &str, f: impl Fn() -> bool) {
+    let began = Instant::now();
+    while !f() {
+        assert!(began.elapsed() < Duration::from_secs(40), "waited too long: {what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+impl Pc {
+    async fn all_up(&self) {
+        until("uploads", || self.e.transfers().is_empty()).await;
+    }
+    async fn text(&self, path: &str) -> Vec<u8> {
+        let id = self.e.look(|ix| ix.find(path)).unwrap_or_else(|| panic!("{path} isn't there"));
+        let mut out = vec![];
+        loop {
+            let b = self.e.read(id, out.len() as u64, 700_001, Duration::from_secs(5)).await.unwrap();
+            if b.is_empty() {
+                return out;
+            }
+            out.extend(b);
+        }
+    }
+    fn paths(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.e.look(|ix| ix.below(Id::ROOT).into_iter().skip(1).map(|i| ix.path(i)).collect());
+        v.sort();
+        v
+    }
+    async fn restart(self, fake: &Arc<Fake>, key: &RecoveryKey) -> Pc {
+        let Pc { dir, e } = self;
+        e.stop(Duration::ZERO).await;
+        drop(e);
+        let e = engine(dir.path(), fake, key);
+        e.start();
+        Pc { dir, e }
+    }
+}
+
+struct World {
+    fake: Arc<Fake>,
+    key: RecoveryKey,
+    files: tempfile::TempDir,
+    _tg: tempfile::TempDir,
+}
+
+fn world() -> World {
+    let tg = crate::test_dir();
+    World { fake: Fake::new(tg.path().join("tg")), key: RecoveryKey::new_random(), files: crate::test_dir(), _tg: tg }
+}
+
+impl World {
+    fn file(&self, name: &str, size: usize) -> (PathBuf, Vec<u8>) {
+        let p = self.files.path().join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let b = noise(size);
+        std::fs::write(&p, &b).unwrap();
+        (p, b)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn files_of_every_size_go_up_and_come_back() {
+    let w = world();
+    let a = pc(&w.fake, &w.key);
+    let mut all = vec![];
+    let part = 3 * BLOCK_PLAIN;
+    for (i, size) in [0, 1, 4096, BLOCK_PLAIN - 1, BLOCK_PLAIN, BLOCK_PLAIN + 1, part - 1, part, part + 1, 4 * part + 77_777].into_iter().enumerate() {
+        all.push((format!("Folder/Sub/f{i}.bin"), w.file(&format!("Folder/Sub/f{i}.bin"), size).1));
+    }
+    a.e.add_paths(Id::ROOT, vec![w.files.path().join("Folder")]);
+    until("adding", || a.e.look(|ix| ix.all().count()) == all.len() + 2).await;
+    a.all_up().await;
+    // Nothing readable in the channel.
+    for id in w.fake.ids() {
+        let doc = std::fs::read(w.fake.doc_path(id)).unwrap();
+        assert!(!all.iter().any(|(_, b)| b.len() > 100 && doc.windows(32).any(|x| x == &b[..32])));
+    }
+    a.e.publish().await.unwrap();
+
+    let b = pc(&w.fake, &w.key);
+    until("restoring", || b.e.is_ready()).await;
+    assert_eq!(a.paths(), b.paths());
+    for (p, bytes) in &all {
+        assert_eq!(&b.text(p).await, bytes, "{p}");
+    }
+    // Dates come along.
+    let at = |x: &Pc| x.e.look(|ix| ix.get(ix.find("Folder/Sub/f4.bin").unwrap()).unwrap().modified);
+    assert_eq!(at(&a), at(&b));
+
+    // Whole copies, into a folder.
+    let out = crate::test_dir();
+    let c = pc(&w.fake, &w.key);
+    until("restoring", || c.e.is_ready()).await;
+    let folder = c.e.look(|ix| ix.find("Folder")).unwrap();
+    c.e.save_copies(&[folder], out.path());
+    until("copies", || c.e.transfers().is_empty()).await;
+    for (p, bytes) in &all {
+        assert_eq!(&std::fs::read(out.path().join(p)).unwrap(), bytes, "{p}");
+    }
+    c.e.save_copies(&[c.e.look(|ix| ix.find("Folder/Sub/f1.bin")).unwrap()], &out.path().join("Folder/Sub"));
+    until("copies", || c.e.transfers().is_empty()).await;
+    assert!(out.path().join("Folder/Sub/f1 (2).bin").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn everything_comes_back_without_the_list() {
+    let w = world();
+    let a = pc(&w.fake, &w.key);
+    let (p, one) = w.file("one.bin", 5 * BLOCK_PLAIN);
+    let (q, two) = w.file("two.txt", 1000);
+    let deep = a.e.new_folder(Id::ROOT, "Deep").unwrap();
+    let deeper = a.e.new_folder(deep, &"long ".repeat(45)).unwrap();
+    let mut at = deeper;
+    for _ in 0..4 {
+        at = a.e.new_folder(at, &"long ".repeat(45)).unwrap();
+    }
+    a.e.add_path(deep, &p);
+    a.e.add_path(at, &q);
+    a.e.go_up.notify_waiters();
+    a.all_up().await;
+    a.e.publish().await.unwrap();
+    a.e.stop(Duration::ZERO).await;
+    // Both copies of the list are lost.
+    let lists = a.e.st.lock().lists.clone();
+    assert!(!lists.is_empty());
+    w.fake.delete(&lists).await.unwrap();
+
+    let b = pc(&w.fake, &w.key);
+    until("restoring", || b.e.is_ready()).await;
+    assert_eq!(b.text("Deep/one.bin").await, one);
+    let long = a.e.look(|ix| ix.path(ix.all().find(|i| i.name == "two.txt").unwrap().id));
+    assert!(long.len() > 1000);
+    assert_eq!(b.text(&long).await, two);
+
+    // Another recovery key sees nothing at all.
+    let c = pc(&w.fake, &RecoveryKey::new_random());
+    until("restoring", || c.e.is_ready()).await;
+    assert!(c.paths().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cut_off_uploads_go_on_where_they_were() {
+    let w = world();
+    let (p, bytes) = w.file("big.bin", 9 * BLOCK_PLAIN + 5);
+    w.fake.slow.store(60, Relaxed);
+    w.fake.speed.store(8 << 20, Relaxed);
+    let mut a = pc(&w.fake, &w.key);
+    until("ready", || a.e.is_ready()).await;
+    a.e.add_path(Id::ROOT, &p);
+    a.e.go_up.notify_waiters();
+    for n in 1..4u64 {
+        until("some of it", || a.e.transfers().first().is_none_or(|t| t.done >= n * 2 * BLOCK_PLAIN as u64)).await;
+        a = a.restart(&w.fake, &w.key).await;
+    }
+    w.fake.speed.store(0, Relaxed);
+    a.all_up().await;
+    assert_eq!(a.text("big.bin").await, bytes);
+    // Little was sent twice: at most what was under way each time.
+    let sent = w.fake.sent.load(Relaxed);
+    assert!(sent < bytes.len() as u64 + 3 * 5 * BLOCK_PLAIN as u64, "{} blocks for 10", sent / BLOCK_PLAIN as u64);
+
+    // Telegram forgot what was sent: it's sent again.
+    let (q, more) = w.file("more.bin", 4 * BLOCK_PLAIN);
+    w.fake.forget.store(2, Relaxed);
+    a.e.add_path(Id::ROOT, &q);
+    a.e.go_up.notify_waiters();
+    until("adding", || a.e.look(|ix| ix.find("more.bin").is_some())).await;
+    a.all_up().await;
+    assert_eq!(a.text("more.bin").await, more);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lost_connection_only_delays() {
+    let w = world();
+    let (p, bytes) = w.file("x.bin", 6 * BLOCK_PLAIN);
+    w.fake.slow.store(20, Relaxed);
+    let a = pc(&w.fake, &w.key);
+    until("ready", || a.e.is_ready()).await;
+    w.fake.offline.store(true, Relaxed);
+    a.e.add_path(Id::ROOT, &p);
+    a.e.go_up.notify_waiters();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(a.e.remote.status().borrow().offline);
+    // What isn't up yet can be read all the same.
+    assert_eq!(a.text("x.bin").await, bytes);
+    w.fake.offline.store(false, Relaxed);
+    a.all_up().await;
+    // And someone waiting for a file isn't left waiting for ever.
+    w.fake.offline.store(true, Relaxed);
+    let id = a.e.look(|ix| ix.find("x.bin")).unwrap();
+    a.e.free_space(&[id]);
+    let t = Instant::now();
+    assert!(a.e.read(id, 0, 10, Duration::from_millis(300)).await.is_err());
+    assert!(t.elapsed() < Duration::from_secs(3));
+    w.fake.offline.store(false, Relaxed);
+    assert_eq!(a.text("x.bin").await, bytes);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_that_changes_meanwhile_goes_up_as_it_is_in_the_end() {
+    let w = world();
+    let (p, _) = w.file("x.bin", 8 * BLOCK_PLAIN);
+    w.fake.slow.store(60, Relaxed);
+    w.fake.speed.store(6 << 20, Relaxed);
+    let a = pc(&w.fake, &w.key);
+    until("ready", || a.e.is_ready()).await;
+    a.e.add_path(Id::ROOT, &p);
+    a.e.go_up.notify_waiters();
+    until("a part", || a.e.transfers().first().is_some_and(|t| t.part >= 2)).await;
+    let new = noise(5 * BLOCK_PLAIN + 9);
+    std::fs::write(&p, &new).unwrap();
+    w.fake.speed.store(0, Relaxed);
+    a.all_up().await;
+    assert_eq!(a.text("x.bin").await, new);
+    a.e.publish().await.unwrap();
+    let b = pc(&w.fake, &w.key);
+    until("restoring", || b.e.is_ready()).await;
+    assert_eq!(b.text("x.bin").await, new);
+    // Only what's needed is left: two parts and the list.
+    assert_eq!(w.fake.count(), 3);
+
+    // One that's gone says so, and works again when it's back.
+    let (q, other) = w.file("y.bin", 100);
+    a.e.pause(true);
+    a.e.add_path(Id::ROOT, &q);
+    std::fs::rename(&q, q.with_extension("away")).unwrap();
+    a.e.pause(false);
+    until("failing", || matches!(a.e.transfers().first().map(|t| t.state.clone()), Some(Going2::Failed(_)))).await;
+    std::fs::rename(q.with_extension("away"), &q).unwrap();
+    a.e.retry(a.e.look(|ix| ix.find("y.bin")).unwrap());
+    a.all_up().await;
+    a.e.free_space(&[a.e.look(|ix| ix.find("y.bin")).unwrap()]);
+    assert_eq!(a.text("y.bin").await, other);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn trash_can_be_undone_until_its_emptied() {
+    let w = world();
+    let a = pc(&w.fake, &w.key);
+    let (_, one) = w.file("D/one", 2000);
+    w.file("D/two", 4 * BLOCK_PLAIN);
+    a.e.add_path(Id::ROOT, &w.files.path().join("D"));
+    a.e.go_up.notify_waiters();
+    a.all_up().await;
+    a.e.publish().await.unwrap();
+    let before = w.fake.count();
+    let d = a.e.look(|ix| ix.find("D")).unwrap();
+    a.e.trash(&[d]);
+    assert!(a.paths().is_empty());
+    a.e.new_folder(Id::ROOT, "D").unwrap();
+    a.e.restore_items(&[d]);
+    assert_eq!(a.paths(), ["D", "D (2)", "D (2)/one", "D (2)/two"]);
+    assert_eq!(a.text("D (2)/one").await, one);
+    a.e.publish().await.unwrap();
+    // The list before the last stays as a spare.
+    assert_eq!(w.fake.count(), before + 1);
+    a.e.trash(&[d]);
+    a.e.empty_trash();
+    a.e.publish().await.unwrap();
+    assert_eq!(w.fake.count(), 2, "only two lists are left");
+    let b = pc(&w.fake, &w.key);
+    until("restoring", || b.e.is_ready()).await;
+    assert_eq!(b.paths(), ["D"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_computers_take_turns() {
+    let w = world();
+    let a = pc(&w.fake, &w.key);
+    let (p, first) = w.file("a.txt", 3000);
+    a.e.add_path(Id::ROOT, &p);
+    a.e.go_up.notify_waiters();
+    a.all_up().await;
+    a.e.publish().await.unwrap();
+
+    let b = pc(&w.fake, &w.key);
+    until("restoring", || b.e.is_ready()).await;
+    let (q, second) = w.file("b.txt", 3000);
+    b.e.add_path(Id::ROOT, &q);
+    b.e.go_up.notify_waiters();
+    b.all_up().await;
+    b.e.rename(b.e.look(|ix| ix.find("a.txt")).unwrap(), "renamed.txt");
+    // B's list never makes it, but the label of its file does.
+    a.e.new_folder(Id::ROOT, "from A");
+    a.e.publish().await.unwrap();
+    b.e.publish().await.unwrap();
+    a.e.new_folder(Id::ROOT, "again");
+    a.e.publish().await.unwrap();
+    assert_eq!(a.paths(), ["again", "b.txt", "from A", "renamed.txt"]);
+    assert_eq!(a.text("b.txt").await, second);
+    assert_eq!(a.text("renamed.txt").await, first);
+    assert!(a.e.verify(|_, _| {}).await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn writing_through_the_folder() {
+    let w = world();
+    let a = pc(&w.fake, &w.key);
+    let (id, f) = a.e.create(Id::ROOT, "doc.txt").unwrap();
+    f.write(0, b"hello").unwrap();
+    assert_eq!(a.e.size(id), 5);
+    assert_eq!(a.e.read(id, 1, 99, Duration::ZERO).await.unwrap(), b"ello");
+    a.e.close_work(id);
+    until("closing", || a.e.work(id).is_none()).await;
+    a.all_up().await;
+    let first = a.e.content(id).unwrap();
+    assert!(first.is_up());
+
+    // A change in the middle of a larger file.
+    let (p, mut bytes) = w.file("big", 5 * BLOCK_PLAIN);
+    a.e.add_path(Id::ROOT, &p);
+    a.e.go_up.notify_waiters();
+    a.all_up().await;
+    let big = a.e.look(|ix| ix.find("big")).unwrap();
+    let f = a.e.open_work(big, false, Duration::from_secs(9)).await.unwrap();
+    f.write(700_000, b"changed").unwrap();
+    bytes[700_000..700_007].copy_from_slice(b"changed");
+    a.e.close_work(big);
+    until("closing", || a.e.work(big).is_none()).await;
+    a.all_up().await;
+    a.e.free_space(&[big]);
+    assert_eq!(a.text("big").await, bytes);
+
+    // Opened for writing, but nothing written: nothing is sent.
+    let same = a.e.content(big).unwrap();
+    a.e.open_work(big, false, Duration::from_secs(9)).await.unwrap();
+    a.e.close_work(big);
+    until("closing", || a.e.work(big).is_none()).await;
+    assert_eq!(a.e.content(big).unwrap(), same);
+
+    // Saved the careful way: a new file takes the old one's place.
+    let (tmp, f) = a.e.create(Id::ROOT, ".doc.txt.tmp").unwrap();
+    f.write(0, b"hello again").unwrap();
+    a.e.close_work(tmp);
+    assert!(a.e.replace(tmp, id));
+    assert_eq!(a.paths(), ["big", "doc.txt"]);
+    assert_eq!(a.text("doc.txt").await, b"hello again");
+    a.all_up().await;
+    a.e.free_space(&[id]);
+    assert_eq!(a.text("doc.txt").await, b"hello again");
+    a.e.publish().await.unwrap();
+    let b = pc(&w.fake, &w.key);
+    until("restoring", || b.e.is_ready()).await;
+    assert_eq!(b.text("doc.txt").await, b"hello again");
+    assert_eq!(b.text("big").await, bytes);
+    assert_eq!(w.fake.count(), 1 + 2 + 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_was_written_survives_a_crash() {
+    let w = world();
+    let dir = crate::test_dir();
+    {
+        let e = engine(dir.path(), &w.fake, &w.key);
+        let (_, f) = e.create(Id::ROOT, "half.txt").unwrap();
+        f.write(0, b"as far as it got").unwrap();
+        // No goodbye.
+    }
+    let e = engine(dir.path(), &w.fake, &w.key);
+    e.start();
+    let a = Pc { dir, e };
+    a.all_up().await;
+    assert_eq!(a.text("half.txt").await, b"as far as it got");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_cache_stays_within_its_limit() {
+    let w = world();
+    let a = pc(&w.fake, &w.key);
+    let mut all = vec![];
+    for n in 0..5 {
+        all.push(w.file(&format!("f{n}"), 4 * BLOCK_PLAIN));
+        a.e.add_path(Id::ROOT, &all[n].0);
+    }
+    a.e.go_up.notify_waiters();
+    a.all_up().await;
+    let ids: Vec<Id> = (0..5).map(|n| a.e.look(|ix| ix.find(&format!("f{n}"))).unwrap()).collect();
+    a.e.set_keep(&ids[..1], true);
+    until("keeping", || a.e.transfers().is_empty()).await;
+    for n in 1..5 {
+        a.text(&format!("f{n}")).await;
+    }
+    let one = 4 * BLOCK_PLAIN as u64;
+    assert!(a.e.cache_size() >= 5 * one);
+    a.e.trim_cache(5 * one / 2);
+    assert!(a.e.cache_size() <= 5 * one / 2 + 8192);
+    let m = a.e.marks(&ids);
+    assert!(m[0].here && m[0].keep && m.iter().filter(|m| m.here).count() == 2, "{m:?}");
+    for (n, f) in all.iter().enumerate() {
+        assert_eq!(a.text(&format!("f{n}")).await, f.1);
+    }
+
+    // A file larger than the cache, while it's being read.
+    let (p, bytes) = w.file("huge", 400 * BLOCK_PLAIN);
+    a.e.add_path(Id::ROOT, &p);
+    a.e.go_up.notify_waiters();
+    a.all_up().await;
+    let id = a.e.look(|ix| ix.find("huge")).unwrap();
+    let c = a.e.content(id).unwrap();
+    let hold = a.e.cache.get(c.sid, c.size).unwrap();
+    for b in 0..400u64 {
+        let at = b * BLOCK_PLAIN as u64;
+        assert_eq!(a.e.read(id, at, BLOCK_PLAIN, Duration::from_secs(5)).await.unwrap(), bytes[at as usize..][..BLOCK_PLAIN]);
+        if b % 100 == 99 {
+            a.e.trim_cache(150 * BLOCK_PLAIN as u64);
+            assert!(a.e.cache_size() <= 160 * BLOCK_PLAIN as u64, "{}", a.e.cache_size() / BLOCK_PLAIN as u64);
+        }
+    }
+    drop(hold);
+    assert_eq!(a.text("huge").await, bytes);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn damaged_parts_are_never_handed_out() {
+    let w = world();
+    let a = pc(&w.fake, &w.key);
+    let (p, _) = w.file("x", 2 * BLOCK_PLAIN);
+    a.e.add_path(Id::ROOT, &p);
+    a.e.go_up.notify_waiters();
+    a.all_up().await;
+    let id = a.e.look(|ix| ix.find("x")).unwrap();
+    let c = a.e.content(id).unwrap();
+    let doc = w.fake.doc_path(c.parts[0].msg);
+    let f = std::fs::File::options().write(true).open(&doc).unwrap();
+    f.write_all_at(&[0], 600_000).unwrap();
+    assert!(a.e.read(id, 0, 100, Duration::from_secs(1)).await.is_ok());
+    assert!(a.e.read(id, BLOCK_PLAIN as u64, 100, Duration::from_secs(1)).await.is_err());
+    a.e.save_copies(&[id], w.files.path());
+    until("failing", || matches!(a.e.transfers().first().map(|t| t.state.clone()), Some(Going2::Failed(_)))).await;
+    a.e.drop_get(match a.e.transfers()[0].kind {
+        Way::Copy(n) => n,
+        _ => panic!(),
+    });
+    assert!(a.e.transfers().is_empty() && !w.files.path().join(".x (2).teleshelf").exists());
+    // And a part that's gone is noticed.
+    w.fake.delete(&[c.parts[0].msg]).await.unwrap();
+    assert_eq!(a.e.verify(|_, _| {}).await.unwrap(), [id]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn previews_travel_with_the_file() {
+    let w = world();
+    let a = pc(&w.fake, &w.key);
+    let p = w.files.path().join("photo.png");
+    image::RgbImage::from_fn(900, 600, |x, y| image::Rgb([x as u8, y as u8, 90])).save(&p).unwrap();
+    a.e.add_path(Id::ROOT, &p);
+    a.e.go_up.notify_waiters();
+    a.all_up().await;
+    a.e.publish().await.unwrap();
+    let b = pc(&w.fake, &w.key);
+    until("restoring", || b.e.is_ready()).await;
+    let id = b.e.look(|ix| ix.find("photo.png")).unwrap();
+    let before = w.fake.given.load(Relaxed);
+    let t = b.e.thumb(id).await.unwrap();
+    assert!(image::load_from_memory(&t).unwrap().width() == 400);
+    assert!(w.fake.given.load(Relaxed) - before < 110_000);
+    assert_eq!(b.e.content(id).unwrap().facts.width, 900);
+}
