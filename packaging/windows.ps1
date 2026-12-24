@@ -9,6 +9,8 @@ $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
 # No paths of this computer in the program.
 $at = $env:USERPROFILE
 $env:RUSTFLAGS = "--remap-path-prefix=$at=/build --remap-path-prefix=$($at -replace '\\','/')=/build"
+# The same for the libraries in C, which name their files in what they check.
+$env:CFLAGS_x86_64_pc_windows_msvc = "/d1trimfile:$at\"
 cargo +stable-x86_64-pc-windows-msvc build --release --bin teleshelf --target x86_64-pc-windows-msvc
 if ($LASTEXITCODE) { throw 'It could not be built.' }
 $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value

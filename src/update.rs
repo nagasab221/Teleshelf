@@ -103,7 +103,17 @@ pub fn look() -> Result<Option<New>, String> {
         _ => OFFLINE,
     })?;
     let b = r.body_mut().with_config().limit(64 << 10).read_to_vec().map_err(|_| OFFLINE)?;
-    read(&b, &unhex(KEY), VERSION, &kind())
+    read(&b, &unhex(&key()), VERSION, &kind())
+}
+
+/// Only builds for testing take another key, to try an update with one that
+/// isn't the real thing.
+fn key() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(k) = std::env::var("TELESHELF_UPDATE_KEY") {
+        return k;
+    }
+    KEY.into()
 }
 
 
