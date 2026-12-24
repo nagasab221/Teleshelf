@@ -351,13 +351,13 @@ impl Engine {
             let e = e.clone();
             tasks.push(self.rt.spawn(async move { e.run_lists().await }).abort_handle());
         }
-        for lane in 0..2 {
+        for lane in 0..up::LANES {
             let e = e.clone();
             tasks.push(self.rt.spawn(async move { e.run_uploads(lane).await }).abort_handle());
         }
-        {
+        for lane in 0..6 {
             let e = e.clone();
-            tasks.push(self.rt.spawn(async move { e.run_downloads().await }).abort_handle());
+            tasks.push(self.rt.spawn(async move { e.run_downloads(lane).await }).abort_handle());
         }
         {
             let e = e.clone();

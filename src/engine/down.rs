@@ -291,14 +291,15 @@ impl Engine {
         self.tell();
     }
 
-    pub(super) async fn run_downloads(self: Arc<Self>) {
+    pub(super) async fn run_downloads(self: Arc<Self>, lane: usize) {
         loop {
             let woken = self.go_down.notified();
             let next = {
                 let mut st = self.st.lock();
-                st.gets.iter_mut().for_each(|g| g.active = false);
                 let paused = self.paused.load(Relaxed);
-                st.gets.iter_mut().filter(|g| g.failed.is_none() && !paused).min_by_key(|g| g.no).map(|g| {
+                // Large ones one after another, small ones side by side.
+                let fits = |g: &Get| if lane == 0 { true } else { g.content.size <= 4 << 20 };
+                st.gets.iter_mut().filter(|g| g.failed.is_none() && !paused && !g.active && fits(g)).min_by_key(|g| g.no).map(|g| {
                     g.active = true;
                     g.clone()
                 })
@@ -322,6 +323,7 @@ impl Engine {
                 } => None,
             };
             let mut st = self.st.lock();
+            st.gets.iter_mut().filter(|x| x.no == g.no).for_each(|x| x.active = false);
             match r {
                 Some(Ok(())) => st.gets.retain(|x| x.no != g.no),
                 Some(Err(ReadError::Offline)) | None => {}

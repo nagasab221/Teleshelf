@@ -13,7 +13,7 @@ use grammers_session::{Session, SessionData};
 use grammers_tl_types as tl;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -21,7 +21,7 @@ use tl::enums as e;
 use tl::functions as f;
 use tl::Identifiable;
 use tl::types as t;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Creds {
@@ -229,9 +229,20 @@ pub struct Tg {
     gates: Mutex<HashMap<u32, Instant>>,
     status: watch::Sender<Status>,
     heard: Mutex<Option<mpsc::UnboundedReceiver<UpdatesLike>>>,
+    outbox: Mutex<VecDeque<Letter>>,
+    posting: Arc<tokio::sync::Mutex<()>>,
     /// The newest message seen.
     pub top: AtomicI32,
     closing: AtomicBool,
+}
+
+/// A document waiting to be posted.
+struct Letter {
+    media: e::InputMedia,
+    name: String,
+    caption: String,
+    random: i64,
+    done: oneshot::Sender<Result<Message>>,
 }
 
 /// Connections for moving files. One alone carries about a third of what four
@@ -272,6 +283,8 @@ impl Tg {
             gates: Default::default(),
             status: watch::channel(Status::default()).0,
             heard: Mutex::new(Some(rx)),
+            outbox: Default::default(),
+            posting: Default::default(),
             top: AtomicI32::new(0),
             closing: AtomicBool::new(false),
         })
@@ -576,7 +589,11 @@ impl Tg {
     }
 
     pub async fn pinned(&self, patience: Patience) -> Result<Option<Message>> {
-        Ok(self.some_messages(vec![e::InputMessage::Pinned], patience).await?.into_iter().next())
+        match self.some_messages(vec![e::InputMessage::Pinned], patience).await {
+            // How it says that nothing is.
+            Err(Error::Rpc(e)) if e.is("MESSAGE_IDS_EMPTY") => Ok(None),
+            r => Ok(r?.into_iter().next()),
+        }
     }
 
     /// Finds the newest message by posting one and taking it back.
@@ -606,25 +623,32 @@ impl Tg {
             rich_message: None,
         };
         let u = self.ask(&req, Patience::Endless).await?;
-        let Some(m) = Tg::sent(u) else { return odd("no message came back") };
+        let Some(&m) = Tg::sent(u).last() else { return odd("no message came back") };
         self.top.fetch_max(m, Relaxed);
         self.delete(&[m]).await?;
         Ok(m)
     }
 
-    fn sent(u: e::Updates) -> Option<i32> {
+    /// The messages an answer tells of.
+    fn sent(u: e::Updates) -> Vec<i32> {
         let list = match u {
             e::Updates::Updates(u) => u.updates,
             e::Updates::Combined(u) => u.updates,
             e::Updates::UpdateShort(u) => vec![u.update],
-            e::Updates::UpdateShortSentMessage(m) => return Some(m.id),
-            _ => return None,
+            e::Updates::UpdateShortSentMessage(m) => return vec![m.id],
+            _ => return vec![],
         };
-        list.into_iter().find_map(|u| match u {
-            e::Update::NewChannelMessage(m) => Some(m.message.id()),
-            e::Update::MessageId(m) => Some(m.id),
-            _ => None,
-        })
+        let mut ids: Vec<i32> = list
+            .into_iter()
+            .filter_map(|u| match u {
+                e::Update::NewChannelMessage(m) => Some(m.message.id()),
+                e::Update::MessageId(m) => Some(m.id),
+                _ => None,
+            })
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
     }
 
     pub async fn upload_block(&self, up: &Upload, n: i32, bytes: Vec<u8>) -> Result<()> {
@@ -639,7 +663,11 @@ impl Tg {
     }
 
     /// Posts an uploaded document. The same `random` never posts twice.
-    pub async fn send(&self, up: &Upload, name: &str, caption: &str, random: i64) -> Result<Message> {
+    ///
+    /// Telegram counts posts, some twenty a minute, and takes up to ten
+    /// documents in one. So whatever comes while a post is under way, or has
+    /// to wait, goes together in the next.
+    pub async fn send(self: &Arc<Self>, up: &Upload, name: &str, caption: &str, random: i64) -> Result<Message> {
         let file: e::InputFile = if up.big() { t::InputFileBig { id: up.file, parts: up.blocks(), name: name.into() }.into() } else { t::InputFile { id: up.file, parts: up.blocks(), name: name.into(), md5_checksum: String::new() }.into() };
         let media = t::InputMediaUploadedDocument {
             nosound_video: false,
@@ -654,48 +682,132 @@ impl Tg {
             video_timestamp: None,
             ttl_seconds: None,
         };
-        let req = f::messages::SendMedia {
-            silent: true,
-            background: false,
-            clear_draft: false,
-            noforwards: false,
-            update_stickersets_order: false,
-            invert_media: false,
-            allow_paid_floodskip: false,
-            peer: self.peer()?,
-            reply_to: None,
-            media: media.into(),
-            message: caption.into(),
-            random_id: random,
-            reply_markup: None,
-            entities: None,
-            schedule_date: None,
-            schedule_repeat_period: None,
-            send_as: None,
-            quick_reply_shortcut: None,
-            effect: None,
-            allow_paid_stars: None,
-            suggested_post: None,
-        };
-        let from = self.top.load(Relaxed);
         // Big files take Telegram a moment to put together.
-        match self.call(&self.main, None, &req, Duration::from_secs(120), Patience::Endless).await {
-            Ok(u) => {
-                let Some(id) = Tg::sent(u) else { return odd("no message came back") };
-                match self.messages(&[id], Patience::Endless).await?.pop() {
-                    Some(m) => Ok(m),
-                    None => odd("the message is gone"),
-                }
+        let ready = self.call(&self.main, None, &f::messages::UploadMedia { business_connection_id: None, peer: self.peer()?, media: media.into() }, Duration::from_secs(120), Patience::Endless).await?;
+        let doc = match ready {
+            e::MessageMedia::Document(t::MessageMediaDocument { document: Some(e::Document::Document(d)), .. }) => d,
+            m => return odd(m),
+        };
+        let media = t::InputMediaDocument {
+            spoiler: false,
+            id: t::InputDocument { id: doc.id, access_hash: doc.access_hash, file_reference: doc.file_reference }.into(),
+            video_cover: None,
+            video_timestamp: None,
+            ttl_seconds: None,
+            query: None,
+        };
+        let (tx, mut rx) = oneshot::channel();
+        self.outbox.lock().push_back(Letter { media: media.into(), name: name.into(), caption: caption.into(), random, done: tx });
+        loop {
+            let turn = tokio::select! {
+                biased;
+                r = &mut rx => return r.unwrap_or_else(|_| odd("the post was dropped")),
+                turn = self.posting.clone().lock_owned() => turn,
+            };
+            // On its own, so that others' letters arrive even if this upload
+            // is stopped.
+            let me = self.clone();
+            let _ = tokio::spawn(async move {
+                let _turn = turn;
+                me.post().await
+            })
+            .await;
+        }
+    }
+
+    async fn post(&self) {
+        let letters: Vec<Letter> = {
+            let mut o = self.outbox.lock();
+            let n = o.len().min(10);
+            o.drain(..n).collect()
+        };
+        if letters.is_empty() {
+            return;
+        }
+        let r = self.post_these(&letters).await;
+        // One bad letter mustn't keep the others from arriving.
+        if letters.len() > 1 && matches!(&r, Err(Error::Rpc(_))) {
+            for l in letters {
+                let r = self.post_these(std::slice::from_ref(&l)).await.and_then(|mut m| m.pop().flatten().map_or_else(|| odd("no message came back"), Ok));
+                let _ = l.done.send(r);
             }
-            // It got there, but the answer was lost on the way.
+            return;
+        }
+        match r {
+            Ok(m) => letters.into_iter().zip(m).for_each(|(l, m)| {
+                let _ = l.done.send(m.map_or_else(|| odd("no message came back"), Ok));
+            }),
+            Err(e) => letters.into_iter().for_each(|l| {
+                let _ = l.done.send(Err(e.clone()));
+            }),
+        }
+    }
+
+    async fn post_these(&self, letters: &[Letter]) -> Result<Vec<Option<Message>>> {
+        let from = self.top.load(Relaxed);
+        let long = Duration::from_secs(60);
+        let r = if let [l] = letters {
+            let req = f::messages::SendMedia {
+                silent: true,
+                background: false,
+                clear_draft: false,
+                noforwards: false,
+                update_stickersets_order: false,
+                invert_media: false,
+                allow_paid_floodskip: false,
+                peer: self.peer()?,
+                reply_to: None,
+                media: l.media.clone(),
+                message: l.caption.clone(),
+                random_id: l.random,
+                reply_markup: None,
+                entities: None,
+                schedule_date: None,
+                schedule_repeat_period: None,
+                send_as: None,
+                quick_reply_shortcut: None,
+                effect: None,
+                allow_paid_stars: None,
+                suggested_post: None,
+            };
+            self.call(&self.main, None, &req, long, Patience::Endless).await
+        } else {
+            let req = f::messages::SendMultiMedia {
+                silent: true,
+                background: false,
+                clear_draft: false,
+                noforwards: false,
+                update_stickersets_order: false,
+                invert_media: false,
+                allow_paid_floodskip: false,
+                peer: self.peer()?,
+                reply_to: None,
+                multi_media: letters.iter().map(|l| t::InputSingleMedia { media: l.media.clone(), random_id: l.random, message: l.caption.clone(), entities: None }.into()).collect(),
+                schedule_date: None,
+                send_as: None,
+                quick_reply_shortcut: None,
+                effect: None,
+                allow_paid_stars: None,
+            };
+            self.call(&self.main, None, &req, long, Patience::Endless).await
+        };
+        // Recognised by the name, which is different for each.
+        let sort = |found: Vec<Message>| letters.iter().map(|l| found.iter().find(|m| m.doc.as_ref().is_some_and(|d| d.name == l.name)).cloned()).collect::<Vec<_>>();
+        match r {
+            Ok(u) => Ok(sort(self.messages(&Tg::sent(u), Patience::Endless).await?)),
+            // It got there before, but the answer was lost on the way.
             Err(Error::Rpc(e)) if e.is("RANDOM_ID_DUPLICATE") => {
-                for step in 0..20 {
-                    let ids: Vec<i32> = (1..=100).map(|i| from + step * 100 + i).collect();
-                    if let Some(m) = self.messages(&ids, Patience::Endless).await?.into_iter().find(|m| m.text == caption) {
-                        return Ok(m);
+                let mut found = vec![];
+                // Lately, or some time before.
+                let near = (0..5).map(|s| from + s * 100 + 1).chain((1..30).map(|s| from - s * 100 + 1)).filter(|a| *a > -100);
+                for at in near {
+                    let ids: Vec<i32> = (at.max(1)..at + 100).collect();
+                    found.extend(self.messages(&ids, Patience::Endless).await?.into_iter().filter(|m| letters.iter().any(|l| m.doc.as_ref().is_some_and(|d| d.name == l.name))));
+                    if found.len() == letters.len() {
+                        break;
                     }
                 }
-                odd("the message can't be found")
+                if found.is_empty() { odd("the message can't be found") } else { Ok(sort(found)) }
             }
             Err(e) => Err(e),
         }
@@ -754,8 +866,8 @@ impl Tg {
         let req = f::messages::UpdatePinnedMessage { silent: true, unpin: !on, pm_oneside: false, peer: self.peer()?, id };
         match self.ask(&req, Patience::Endless).await {
             // Telegram posts a notice about it, which only clutters the channel.
-            Ok(u) => match Tg::sent(u) {
-                Some(notice) if notice != id => self.delete(&[notice]).await,
+            Ok(u) => match Tg::sent(u).into_iter().find(|n| *n != id) {
+                Some(notice) => self.delete(&[notice]).await,
                 _ => Ok(()),
             },
             Err(Error::Rpc(e)) if e.is("CHAT_NOT_MODIFIED") => Ok(()),

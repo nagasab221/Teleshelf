@@ -326,3 +326,14 @@ impl Engine {
         Ok(bad)
     }
 }
+
+impl Engine {
+    /// Sends the list right now.
+    pub async fn publish_now(&self) -> Result<(), Error> {
+        self.publish().await
+    }
+    /// The messages that hold copies of the list.
+    pub fn list_messages(&self) -> Vec<i32> {
+        self.st.lock().lists.clone()
+    }
+}

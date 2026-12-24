@@ -25,6 +25,9 @@ impl From<Error> for Stop {
 
 /// Files below this don't wait behind large ones.
 const SMALL: u64 = 24 << 20;
+/// Of these, many go at once: they're posted together, ten at a time.
+const TINY: u64 = 3 << 20;
+pub(super) const LANES: usize = 16;
 
 impl Engine {
     /// Adds files and folders from this computer. They stay where they are and
@@ -139,9 +142,10 @@ impl Engine {
         let works = self.works.lock();
         let free = |id: &Id, p: &Pending| !p.paused && p.failed.is_none() && !ups.contains_key(id) && !works.contains_key(id);
         let ready: Vec<(i64, Id, u64)> = st.here.iter().filter_map(|(id, h)| h.pending.as_ref().filter(|p| free(id, p)).map(|p| (p.queued, *id, p.content.size))).filter(|(_, id, _)| !st.index.in_trash(*id)).collect();
-        // The second lane is for small files while the first has a large one.
+        // The second lane is for small files while the first has a large one,
+        // the others are for tiny ones only.
         let big_busy = ups.keys().any(|id| st.content(*id).is_some_and(|c| c.size > SMALL));
-        let next = ready.into_iter().filter(|r| lane == 0 || !big_busy || r.2 <= SMALL).min()?.1;
+        let next = ready.into_iter().filter(|r| lane == 0 || r.2 <= TINY || (lane == 1 && (!big_busy || r.2 <= SMALL))).min()?.1;
         // Between the lanes: taken as of now.
         drop((ups, works));
         let from = self.top();
