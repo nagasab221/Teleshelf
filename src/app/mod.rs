@@ -220,7 +220,11 @@ impl eframe::App for Shell {
             a.dnd_tried = true;
             a.dnd = dnd::Dnd::connect(frame, ui.ctx());
         }
+        #[cfg(debug_assertions)]
+        let began = Instant::now();
         a.draw(ui);
+        #[cfg(debug_assertions)]
+        a.script.took(began.elapsed());
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         // While the window's connection is still there.
@@ -365,13 +369,19 @@ impl App {
 
     fn mount(&mut self) {
         let Some(s) = &mut self.shelf else { return };
-        s.mount = None;
+        let old = s.mount.take();
         s.mount_problem = None;
-        if !self.set.folder_on {
-            return;
-        }
-        let (e, at, post) = (s.engine.clone(), self.set.folder.clone(), self.post.clone());
-        self.rt.spawn_blocking(move || post.send(Msg::Mounted(Mount::new(e, &at).map_err(|e| e.to_string()))));
+        let (e, on, at, post) = (s.engine.clone(), self.set.folder_on, self.set.folder.clone(), self.post.clone());
+        self.rt.spawn_blocking(move || {
+            // One after the other, should someone play with the switch.
+            static TURN: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+            let _turn = TURN.lock();
+            // Waits for programs that are reading.
+            unmount(old, on.then_some(&at));
+            if on {
+                post.send(Msg::Mounted(Mount::new(e, &at).map_err(|e| e.to_string())));
+            }
+        });
     }
 
     /// Files from outside, into the folder that's shown.
@@ -492,7 +502,7 @@ impl App {
         self.rt.spawn(async move {
             // Unmounting waits for programs that are reading.
             let m = s.mount.take();
-            let _ = tokio::task::spawn_blocking(move || drop(m)).await;
+            let _ = tokio::task::spawn_blocking(move || unmount(m, None)).await;
             s.engine.stop(Duration::from_secs(20)).await;
             drop(s);
             if let Err(e) = home.leave().await {
@@ -654,5 +664,16 @@ pub fn open_outside(what: impl AsRef<std::ffi::OsStr>) {
     let r = Command::new("xdg-open").arg(what).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
     if let Ok(mut c) = r {
         std::thread::spawn(move || c.wait());
+    }
+}
+
+/// And takes the bare folder away, unless it's used again.
+fn unmount(m: Option<Mount>, keep: Option<&PathBuf>) {
+    if let Some(m) = m {
+        let at = m.at().to_path_buf();
+        drop(m);
+        if keep != Some(&at) {
+            Mount::forget(&at);
+        }
     }
 }

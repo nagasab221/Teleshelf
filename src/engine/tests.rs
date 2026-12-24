@@ -326,6 +326,28 @@ async fn two_computers_take_turns() {
     assert!(a.e.verify(|_, _| {}).await.unwrap().is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn news_from_another_computer_arrives_without_saving_anything() {
+    let w = world();
+    let a = pc(&w.fake, &w.key);
+    until("starting", || a.e.is_ready()).await;
+    let (p, _) = w.file("a.txt", 3000);
+    a.e.add_path(Id::ROOT, &p);
+    a.e.go_up.notify_waiters();
+    a.all_up().await;
+    a.e.publish().await.unwrap();
+    let b = pc(&w.fake, &w.key);
+    until("restoring", || b.e.is_ready()).await;
+    b.e.rename(b.e.look(|ix| ix.find("a.txt")).unwrap(), "renamed.txt");
+    b.e.new_folder(Id::ROOT, "from B");
+    b.e.publish().await.unwrap();
+    a.e.look_for_news().await.unwrap();
+    assert_eq!(a.paths(), ["from B", "renamed.txt"]);
+    // Nothing new the second time.
+    a.e.look_for_news().await.unwrap();
+    assert_eq!(a.paths(), ["from B", "renamed.txt"]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn writing_through_the_folder() {
     let w = world();
@@ -530,4 +552,26 @@ async fn parts_downloaded_by_hand_can_be_unlocked() {
     let r = crate::parts::unlock(&of_film[1..], &w.key, out.path()).unwrap();
     assert!(r.files.is_empty());
     assert_eq!(r.missing[0].0, "2024/holiday film.mkv");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_can_be_opened_right_after_the_start() {
+    let w = world();
+    let (p, bytes) = w.file("x.bin", 2 * BLOCK_PLAIN);
+    let a = pc(&w.fake, &w.key);
+    a.e.add_path(Id::ROOT, &p);
+    until("ready", || a.e.is_ready()).await;
+    a.e.go_up.notify_waiters();
+    a.all_up().await;
+    let id = a.e.look(|ix| ix.find("x.bin")).unwrap();
+    a.e.free_space(&[id]);
+    // Next morning, and the connection takes its time.
+    let morning = Fake::new(w.fake.doc_path(0).parent().unwrap().into());
+    morning.slow.store(500, Relaxed);
+    let a = a.restart(&morning, &w.key).await;
+    assert!(!*a.e.joined.borrow());
+    let t = Instant::now();
+    assert!(matches!(a.e.read(id, 0, 10, Duration::from_millis(100)).await, Err(ReadError::Offline)));
+    assert!(t.elapsed() < Duration::from_millis(450));
+    assert_eq!(a.text("x.bin").await, bytes);
 }

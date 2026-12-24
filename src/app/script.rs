@@ -16,12 +16,20 @@ pub struct Script {
     /// What's shown now, to wait for.
     pub place: String,
     since: Option<Instant>,
+    /// How long each picture took to put together.
+    times: Vec<f32>,
 }
 
 impl Script {
     pub fn load() -> Script {
         let text = std::env::var("TELESHELF_SCRIPT").ok().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
         Script { lines: text.lines().map(str::to_string).filter(|l| !l.trim().is_empty() && !l.starts_with('#')).collect(), ..Default::default() }
+    }
+
+    pub fn took(&mut self, d: Duration) {
+        if !self.lines.is_empty() {
+            self.times.push(d.as_secs_f32() * 1000.0);
+        }
     }
 
     pub fn feed(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
@@ -47,6 +55,14 @@ impl Script {
         let n: Vec<f32> = w.clone().map_while(|x| x.parse().ok()).collect();
         let mods = |l: &str| Modifiers { ctrl: l.contains("ctrl"), command: l.contains("ctrl"), shift: l.contains("shift"), ..Default::default() };
         match what {
+            "times" => {
+                self.times.sort_by(f32::total_cmp);
+                let t = &self.times;
+                if !t.is_empty() {
+                    eprintln!("{rest}: {} frames, middle {:.1} ms, slowest three {:.1?}", t.len(), t[t.len() / 2], &t[t.len().saturating_sub(3)..]);
+                }
+                self.times.clear();
+            }
             "until" => {
                 let long = self.since.get_or_insert_with(Instant::now).elapsed().as_secs() > 40;
                 if self.place.contains(rest) || long {
@@ -84,6 +100,8 @@ impl Script {
             }
             "scroll" => raw.events.push(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, n[0]), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() }),
             "type" => raw.events.push(Event::Text(rest.into())),
+            // The last letters of the new key, as someone who wrote it down would.
+            "typeend" => raw.events.push(Event::Text(self.place.rsplit("end=").next().unwrap_or("").into())),
             "key" => {
                 let modifiers = mods(rest);
                 raw.events.push(Event::ModifiersChanged(modifiers));

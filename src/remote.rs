@@ -31,7 +31,10 @@ impl Remote {
                 t.use_channel(channel, p).await
             }
             #[cfg(any(test, debug_assertions))]
-            Remote::Fake(_) => Ok(Channel { id: channel, title: "Pretend shelf".into() }),
+            Remote::Fake(f) => {
+                f.connect(p).await?;
+                Ok(Channel { id: channel, title: "Pretend shelf".into() })
+            }
         }
     }
     pub fn status(&self) -> watch::Receiver<Status> {

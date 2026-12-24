@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Teleshelf
+GenericName=Encrypted files in Telegram
+Comment=Your files, encrypted, in your own private Telegram channel
+Exec=@BIN@ %F
+Icon=teleshelf
+Terminal=false
+Categories=Network;FileTransfer;
+Keywords=telegram;cloud;storage;backup;upload;
+StartupWMClass=teleshelf
+StartupNotify=true
+Actions=quit;
+
+[Desktop Action quit]
+Name=Quit Teleshelf
+Exec=@BIN@ --quit

@@ -7,6 +7,7 @@ use fuser::*;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::ffi::OsStr;
+use std::fs::File;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
@@ -35,6 +36,8 @@ impl Mount {
             let _ = std::process::Command::new("fusermount3").args(["-u", "-z"]).arg(at).status();
         }
         std::fs::create_dir_all(at)?;
+        // Mounting needs a folder that can be written to.
+        writable(&File::open(at)?, true);
         let others = std::fs::read_dir(at)?.flatten().any(|e| e.file_name() != NOTE);
         let mut aside = None;
         if others {
@@ -46,6 +49,8 @@ impl Mount {
             aside = Some(to);
         }
         let _ = std::fs::write(at.join(NOTE), "Your files show up here while Teleshelf is running.\nAnything you put here while it isn't stays on this computer only.\n");
+        // The bare folder, not the shelf that covers it in a moment.
+        let bare = File::open(at)?;
         let mut c = Config::default();
         c.mount_options = vec![MountOption::FSName("teleshelf".into()), MountOption::Subtype("teleshelf".into()), MountOption::AutoUnmount, MountOption::DefaultPermissions, MountOption::NoDev, MountOption::NoSuid, MountOption::NoAtime];
         c.n_threads = Some(4);
@@ -53,7 +58,24 @@ impl Mount {
         // SAFETY: these can't fail.
         let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
         let fs = Fs(Arc::new(Inner { e: engine, rt: tokio::runtime::Handle::current(), inos: Mutex::new(Inos { of: HashMap::from([(Id::ROOT, 1)]), ids: HashMap::from([(1, Id::ROOT)]), next: 2 }), handles: Default::default(), next: AtomicU64::new(1), uid, gid, began: SystemTime::now() }));
-        Ok((Mount { session: Some(spawn_mount(fs, at, &c)?), at: at.into() }, aside))
+        let session = Some(spawn_mount(fs, at, &c)?);
+        // While Teleshelf isn't running, saving here should fail, rather than
+        // seem to work and go nowhere. Done now, it holds after a crash too.
+        writable(&bare, false);
+        Ok((Mount { session, at: at.into() }, aside))
+    }
+
+    /// Takes the bare folder away, if there's nothing in it.
+    pub fn forget(at: &Path) {
+        if let Ok(d) = File::open(at) {
+            writable(&d, true);
+        }
+        let _ = std::fs::remove_file(at.join(NOTE));
+        let _ = std::fs::remove_dir(at);
+    }
+
+    pub fn at(&self) -> &Path {
+        &self.at
     }
 
     pub fn is_alive(&self) -> bool {
@@ -61,6 +83,11 @@ impl Mount {
         let dev = |p: Option<&Path>| p.and_then(|p| std::fs::metadata(p).ok()).map(|m| m.dev());
         self.session.is_some() && dev(Some(&self.at)).is_some_and(|d| Some(d) != dev(self.at.parent()))
     }
+}
+
+fn writable(dir: &File, on: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = dir.set_permissions(std::fs::Permissions::from_mode(if on { 0o755 } else { 0o555 }));
 }
 
 impl Drop for Mount {
@@ -110,7 +137,11 @@ fn time(ms: i64) -> SystemTime {
 fn errno(e: &ReadError) -> Errno {
     match e {
         ReadError::Offline => Errno::ETIMEDOUT,
-        _ => Errno::EIO,
+        // Programs only hear "input/output error".
+        e => {
+            eprintln!("teleshelf: a file couldn't be read: {e}");
+            Errno::EIO
+        }
     }
 }
 

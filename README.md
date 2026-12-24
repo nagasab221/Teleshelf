@@ -1,0 +1,54 @@
+# Teleshelf
+
+Your files, encrypted, in a private Telegram channel of your own. You see them in Teleshelf's window and as a normal folder on your computer.
+
+- Files are locked on your computer before they leave. Telegram only sees scrambled files with meaningless names.
+- A bot that belongs to you moves the files. Teleshelf never signs in to your Telegram account.
+- There is no Teleshelf server. Nobody else is involved.
+- Files of any size: large ones are split and put together again by themselves.
+
+## Please know this first
+
+Teleshelf isn't made or approved by Telegram, and **Telegram's rules for bots don't allow using them as cloud storage**. It could remove your bot or channel, or limit your account, without a warning. If the bot goes, you make a new one and carry on. If the channel goes, its files are gone. **Always keep another copy of what you can't lose.**
+
+The **recovery key** you get during setup is the only way to open your files on another computer. Nobody can replace it.
+
+## Install (Linux)
+
+1. Unpack the archive and run `./install.sh` in it. It installs for your user only and needs no root.
+2. For the folder you need the package `fuse3`, for previews of videos `ffmpeg`. Most systems have both.
+3. Start **Teleshelf** from the menu.
+
+`./install.sh --remove` takes it off again. Without a finished program in the folder, the script builds one, which needs Rust.
+
+## Set up
+
+Teleshelf asks whether it's your first time and then shows every step. In short, you need:
+
+| What | Where |
+|---|---|
+| API ID and hash | [my.telegram.org](https://my.telegram.org/apps), under *API development tools* |
+| A bot token | [@BotFather](https://t.me/BotFather), send `/newbot` |
+| A private channel | In Telegram: *New Channel*, *Private Channel*. Teleshelf has a button that adds the bot. |
+
+It takes about ten minutes. Each entry is checked at once.
+
+## Every day
+
+- **Add files:** drop them on the window, copy them into `~/Teleshelf`, or right-click in Dolphin and choose *Send to Teleshelf*.
+- **One tick:** the file is only on this computer. **Two ticks:** it's in the channel.
+- **Free up space here** removes the copy on this computer, **Keep on this PC** always keeps one.
+- **Deleted files** wait in the trash for 30 days.
+- Closing the window leaves Teleshelf running in the panel. **Ctrl+Q** quits.
+
+## On a new computer, or if the bot is banned
+
+Install Teleshelf, choose *No, bring back my files*, enter an API ID, hash and bot token (new ones are fine), make the bot an admin of the same channel, and enter your recovery key. Folders and names are back within minutes, and files are fetched when you open them.
+
+If Teleshelf itself doesn't work any more but you can still open the channel: download the parts in Telegram and use *Unlock parts you downloaded yourself* in the settings. The recovery key is all it needs.
+
+## Good to know
+
+- A shelf can be open on two computers. Each sees the other's changes within a few minutes. If both change the same file at once, only the newer one is kept.
+- Your codes and the recovery key are in the system's password store (KWallet, GNOME Keyring).
+- `TELESHELF_HOME=/some/folder teleshelf` opens a second shelf, kept apart from the first.

@@ -94,6 +94,10 @@ pub fn field(ui: &mut Ui, t: &Th, rect: Rect, id: Id, s: &mut String, f: Field) 
     // instead, and the cursor too as long as it's at the end.
     let rtl = !f.secret && right_to_left(s);
     let at_end = egui::text_edit::TextEditState::load(ui.ctx(), id).and_then(|s| s.cursor.char_range()).is_some_and(|c| c.is_empty() && c.primary.index.0 == s.chars().count());
+    if rtl {
+        child.visuals_mut().selection.stroke.color = Color32::TRANSPARENT;
+        child.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
+    }
     if rtl && at_end {
         child.visuals_mut().text_cursor.stroke.color = Color32::TRANSPARENT;
     }
@@ -111,6 +115,14 @@ pub fn field(ui: &mut Ui, t: &Th, rect: Rect, id: Id, s: &mut String, f: Field) 
     if rtl {
         let p = ui.painter().with_clip_rect(inner);
         let left = pos2(inner.left(), inner.center().y);
+        if focus && let Some(c) = egui::text_edit::TextEditState::load(ui.ctx(), id).and_then(|s| s.cursor.char_range()).filter(|c| !c.is_empty()) {
+            let (a, b) = (c.primary.index.0.min(c.secondary.index.0), c.primary.index.0.max(c.secondary.index.0));
+            let x = |n: usize| {
+                let upto = s.char_indices().nth(n).map_or(s.len(), |c| c.0);
+                left.x + line(&p, &s[..upto], f.size, W::N, t.ink, inner.width()).size().x
+            };
+            p.rect_filled(Rect::from_x_y_ranges(x(a)..=x(b), (left.y - 9.0)..=(left.y + 9.0)), 2.0, ui.visuals().selection.bg_fill);
+        }
         text(&p, left, Align2::LEFT_CENTER, s, f.size, W::N, t.ink, inner.width());
         if focus && at_end {
             // New letters go on at the left of the last words.

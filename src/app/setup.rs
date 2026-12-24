@@ -189,8 +189,15 @@ impl Setup {
     }
 
     /// For tests: which page it is, and how things stand on it.
+    #[cfg(debug_assertions)]
     pub fn place(&self) -> String {
-        format!("{:?} {} {} {}", self.page, if self.busy { "busy" } else { "idle" }, if self.channel.is_some() { "found" } else { "" }, self.problem.as_deref().unwrap_or("fine"))
+        format!("{:?} {} {} {}", self.page, if self.busy { "busy" } else { "idle" }, if self.channel.is_some() { "found" } else { "" }, self.problem.as_deref().unwrap_or("fine")) + &self.end()
+    }
+
+    /// For the test script, which has to type it.
+    #[cfg(debug_assertions)]
+    fn end(&self) -> String {
+        if self.page == Page::Key && self.way != Way::Back { format!(" end={}", &self.key.text()[30..]) } else { String::new() }
     }
 
     pub fn parts_done(&mut self, s: String) {

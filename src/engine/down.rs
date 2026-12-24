@@ -59,12 +59,30 @@ impl From<Error> for ReadError {
 }
 
 impl Engine {
+    /// Right after the start the bot isn't connected yet.
+    async fn joined(&self, patience: Patience) -> Result<(), ReadError> {
+        let began = Instant::now();
+        let mut joined = self.joined.subscribe();
+        while !*joined.borrow_and_update() {
+            // Nothing that waiting would help with, such as a bot thrown out.
+            if let Some(why) = self.restore.lock().as_ref().and_then(|r| r.problem.clone()) {
+                return Err(ReadError::Lost(why));
+            }
+            if matches!(patience, Patience::For(d) if began.elapsed() >= d) {
+                return Err(ReadError::Offline);
+            }
+            let _ = tokio::time::timeout(Duration::from_millis(200), joined.changed()).await;
+        }
+        Ok(())
+    }
+
     /// One block, straight from the channel.
     async fn fetch(&self, c: &Content, block: u64, patience: Patience) -> Result<Vec<u8>, ReadError> {
         let part = (block / c.part_blocks as u64) as usize;
         let Some(p) = c.parts.get(part) else { return Err(ReadError::Lost("it isn't in the channel yet".into())) };
         let at = (block % c.part_blocks as u64) * BLOCK as u64;
         let len = crypto::sealed_len(c.block_len(block) as u64) as usize;
+        self.joined(patience).await?;
         self.down_rate.take(len).await;
         for again in [false, true] {
             let b = self.remote.read(p.msg, at, len, patience).await?;
@@ -174,6 +192,7 @@ impl Engine {
         }
         let Preview { at, len } = c.preview?;
         let msg = c.parts.first()?.msg;
+        self.joined(Patience::For(Duration::from_secs(60))).await.ok()?;
         let _p = self.slow.acquire().await.ok()?;
         let mut sealed = vec![];
         // A read mustn't go across a full megabyte.

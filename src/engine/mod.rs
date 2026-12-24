@@ -224,6 +224,8 @@ pub struct Engine {
     go_list: Notify,
     pub paused: AtomicBool,
     ready: tokio::sync::watch::Sender<bool>,
+    /// The channel can be used, though the list may not be here yet.
+    joined: tokio::sync::watch::Sender<bool>,
     restore: Mutex<Option<Restore>>,
     note: Mutex<Option<String>>,
     hook: Mutex<Option<Box<dyn Fn() + Send>>>,
@@ -326,6 +328,7 @@ impl Engine {
             go_list: Notify::new(),
             paused: AtomicBool::new(false),
             ready: tokio::sync::watch::channel(false).0,
+            joined: tokio::sync::watch::channel(false).0,
             restore: Default::default(),
             note: Default::default(),
             hook: Default::default(),

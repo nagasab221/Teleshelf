@@ -26,6 +26,8 @@ pub struct Fake {
     blocks: Mutex<HashMap<(i64, i32), Vec<u8>>>,
     status: watch::Sender<Status>,
     pub offline: AtomicBool,
+    /// Like the real one, it doesn't know the channel before that.
+    joined: AtomicBool,
     /// Milliseconds each request takes.
     pub slow: AtomicU64,
     /// Bytes a second, all together; 0 for as fast as it goes.
@@ -43,7 +45,7 @@ impl Fake {
     pub fn new(dir: PathBuf) -> Arc<Fake> {
         std::fs::create_dir_all(&dir).expect("a folder for the pretend channel");
         let book = std::fs::read(dir.join("book.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Book { next: 1, ..Default::default() });
-        Arc::new(Fake { dir, book: Mutex::new(book), blocks: Default::default(), status: watch::channel(Status::default()).0, offline: Default::default(), slow: Default::default(), speed: Default::default(), lane: Default::default(), forget: Default::default(), lose: Default::default(), sent: Default::default(), given: Default::default() })
+        Arc::new(Fake { dir, book: Mutex::new(book), blocks: Default::default(), status: watch::channel(Status::default()).0, offline: Default::default(), joined: Default::default(), slow: Default::default(), speed: Default::default(), lane: Default::default(), forget: Default::default(), lose: Default::default(), sent: Default::default(), given: Default::default() })
     }
     fn save(&self, b: &Book) {
         std::fs::write(self.dir.join("book.json"), serde_json::to_vec(b).expect("json")).expect("saving");
@@ -135,7 +137,16 @@ impl Fake {
         Ok(ids.iter().filter_map(|id| Some(Fake::message(*id, book.messages.get(id)?))).collect())
     }
 
+    pub async fn connect(&self, p: Patience) -> Result<()> {
+        self.trip(0, p).await?;
+        self.joined.store(true, Relaxed);
+        Ok(())
+    }
+
     pub async fn read(&self, msg: i32, at: u64, len: usize, p: Patience) -> Result<Vec<u8>> {
+        if !self.joined.load(Relaxed) {
+            return Err(Error::Trouble(crate::tg::Trouble::NoChannel));
+        }
         assert!(at % 4096 == 0 && len <= BLOCK && at / (1 << 20) == (at + len as u64 - 1) / (1 << 20), "{at} {len}");
         self.trip(len, p).await?;
         self.given.fetch_add(len as u64, Relaxed);

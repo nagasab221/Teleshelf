@@ -57,6 +57,8 @@ pub async fn fits(remote: &Remote, key: &crypto::RecoveryKey) -> Result<Fit, Err
     Ok(if any { Fit::No } else { Fit::Nothing })
 }
 
+/// How often to look whether another computer changed something.
+const NEWS: Duration = Duration::from_secs(300);
 /// After a change, wait this long for more.
 const QUIET: Duration = Duration::from_secs(12);
 /// But not longer than this.
@@ -100,7 +102,15 @@ impl Engine {
         self.go_up.notify_waiters();
         self.tell();
         let mut pause = Duration::from_secs(10);
+        let mut looked = Instant::now();
         loop {
+            // Another computer may have the same shelf open.
+            if looked.elapsed() > NEWS {
+                looked = Instant::now();
+                if let Err(e) = self.look_for_news().await {
+                    eprintln!("teleshelf: couldn't look for changes: {e}");
+                }
+            }
             let (due, litter) = {
                 let st = self.st.lock();
                 let first = st.first_change.map_or(Duration::ZERO, |f| f.elapsed());
@@ -122,8 +132,18 @@ impl Engine {
         }
     }
 
+    pub(super) async fn look_for_news(&self) -> Result<(), Error> {
+        if let Some(m) = self.remote.pinned(Patience::For(Duration::from_secs(30))).await?
+            && !self.st.lock().lists.contains(&m.id)
+        {
+            self.take_list(&m).await?;
+        }
+        Ok(())
+    }
+
     async fn catch_up(&self) -> Result<(), Error> {
         self.remote.connect(self.channel, Patience::Endless).await?;
+        self.joined.send_replace(true);
         self.restoring(|r| {
             r.connected = true;
             r.problem = None

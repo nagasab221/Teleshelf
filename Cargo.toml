@@ -56,3 +56,9 @@ debug = false
 [profile.release]
 lto = "thin"
 strip = "debuginfo"
+# As fast as the real one, with the test script built in.
+[profile.trial]
+inherits = "release"
+lto = false
+debug-assertions = true
+overflow-checks = false
