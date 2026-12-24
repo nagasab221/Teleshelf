@@ -1,6 +1,6 @@
 #!/bin/bash
 # Makes a new version and puts it online, where every Teleshelf finds it.
-#   packaging/publish.sh         make it, sign it, put it online
+#   packaging/publish.sh         make it, sign it, put it online, there and on GitHub
 #   packaging/publish.sh --try   only make and sign it, in updates/public
 # Before: raise the version in Cargo.toml, and say what's new in updates/news.txt.
 # The key is only on this computer. Without it no installed Teleshelf takes an
@@ -46,4 +46,9 @@ rm sig latest.json
 cd ..
 [ -z "$try" ] || { echo "Ready in updates/public. Nothing was put online."; exit 0; }
 ../server/node_modules/.bin/wrangler deploy
+# The same file as a download on GitHub.
+cd ..
+awk -v v="$v" '$0 == v { on = 1; next } /^[0-9]/ { on = 0 } on && NF' updates/news.txt > target/notes.md
+git push -q origin main
+gh release create "v$v" "target/$file" --target "$(git rev-parse HEAD)" --title "Teleshelf $v" --notes-file target/notes.md
 echo "Version $v is online."

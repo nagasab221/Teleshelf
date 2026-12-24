@@ -3,6 +3,8 @@ name = "teleshelf"
 version = "0.3.1"
 edition = "2024"
 description = "Teleshelf: encrypted files in your own private Telegram channel, as an app and a folder"
+license = "MIT"
+repository = "https://github.com/nagasab221/Teleshelf"
 publish = false
 
 [lib]

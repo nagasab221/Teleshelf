@@ -42,7 +42,20 @@ Encrypted cloud storage in your own private Telegram channel, as a Linux app and
 
 ## Install
 
-You need Linux, [Rust](https://rustup.rs) and a C compiler.
+Download the latest `.tar.gz` from [Releases](https://github.com/nagasab221/Teleshelf/releases/latest) (Linux, 64-bit), then:
+
+```sh
+tar xzf teleshelf-*.tar.gz
+cd teleshelf-*/
+./install.sh
+```
+
+It installs for your user only, without root. `./install.sh --remove` takes it off again. Teleshelf offers new versions by itself.
+
+<details>
+<summary>Build it yourself</summary>
+
+You need [Rust](https://rustup.rs) and a C compiler.
 
 ```sh
 git clone https://github.com/nagasab221/Teleshelf
@@ -50,7 +63,7 @@ cd Teleshelf
 ./install.sh
 ```
 
-It installs for your user only, without root. `./install.sh --remove` takes it off again. Teleshelf offers new versions by itself.
+</details>
 
 Optional packages:
 
@@ -95,3 +108,7 @@ Every file has its own key and is sealed in 512 KB blocks with XChaCha20-Poly130
 Run the tests with `cargo test --lib`. To use servers of your own, change the addresses in `src/account.rs` and `src/update.rs`.
 
 The Windows version isn't done yet.
+
+## License
+
+[MIT](LICENSE). The font, Open Sans, has [its own](assets/OpenSans-OFL.txt).
