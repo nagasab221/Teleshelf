@@ -232,6 +232,7 @@ pub struct Tg {
     next: AtomicU64,
     pub me: Mutex<String>,
     channel: Mutex<Option<(i64, i64)>>,
+    spare: Mutex<Option<(i64, i64)>>,
     docs: Mutex<HashMap<i32, Doc>>,
     /// Which kinds of requests have to wait, and until when.
     gates: Mutex<HashMap<u32, Instant>>,
@@ -289,6 +290,7 @@ impl Tg {
             next: AtomicU64::new(0),
             me: Default::default(),
             channel: Mutex::new(None),
+            spare: Mutex::new(None),
             docs: Default::default(),
             gates: Default::default(),
             status: watch::channel(Status::default()).0,
@@ -542,6 +544,13 @@ impl Tg {
 
     /// Checks the channel and what the bot may do there, and uses it from now on.
     pub async fn use_channel(&self, id: i64, patience: Patience) -> Result<Channel> {
+        let (c, hash) = self.look_at(id, patience).await?;
+        *self.channel.lock() = Some((id, hash));
+        Ok(c)
+    }
+
+    /// A channel the bot may work in, and its hash.
+    async fn look_at(&self, id: i64, patience: Patience) -> Result<(Channel, i64)> {
         // Bots may leave out the hash.
         let r = self.ask(&f::channels::GetChannels { id: vec![t::InputChannel { channel_id: id, access_hash: 0 }.into()] }, patience).await?;
         let chats = match r {
@@ -559,14 +568,179 @@ impl Tg {
         if !may {
             return Err(Error::Trouble(Trouble::NoRights));
         }
-        *self.channel.lock() = Some((id, c.access_hash.unwrap_or(0)));
-        Ok(Channel { id, title: c.title })
+        Ok((Channel { id, title: c.title }, c.access_hash.unwrap_or(0)))
+    }
+
+    // ---- the spare channel ----
+
+    /// What goes wrong there is no trouble of the main channel, which the
+    /// window would tell of in large letters.
+    async fn ask_spare<R: tl::RemoteCall + tl::Identifiable>(&self, req: &R) -> Result<R::Return> {
+        let before = self.status.borrow().trouble;
+        let r = self.call(&self.main, None, req, Duration::from_secs(60), Patience::For(Duration::from_secs(600))).await;
+        if matches!(r, Err(Error::Trouble(_))) {
+            self.set_status(|s| s.trouble = before);
+        }
+        r
+    }
+    fn spare(&self) -> Result<t::InputPeerChannel> {
+        let (channel_id, access_hash) = self.spare.lock().ok_or(Error::Trouble(Trouble::NoChannel))?;
+        Ok(t::InputPeerChannel { channel_id, access_hash })
+    }
+    fn spare_channel(&self) -> Result<e::InputChannel> {
+        let p = self.spare()?;
+        Ok(t::InputChannel { channel_id: p.channel_id, access_hash: p.access_hash }.into())
+    }
+
+    pub async fn spare_open(&self, id: i64) -> Result<Channel> {
+        let before = self.status.borrow().trouble;
+        let r = self.look_at(id, Patience::For(Duration::from_secs(60))).await;
+        if matches!(r, Err(Error::Trouble(_))) {
+            self.set_status(|s| s.trouble = before);
+        }
+        let (c, hash) = r?;
+        *self.spare.lock() = Some((id, hash));
+        Ok(c)
+    }
+
+    /// Telegram does the copying. Without the author, so that the copies
+    /// don't hang on the channel they come from.
+    pub async fn spare_copy(&self, ids: &[i32]) -> Result<Vec<(i32, i32)>> {
+        let mut out = vec![];
+        let mut left = vec![ids.to_vec()];
+        let mut again = 0;
+        while let Some(some) = left.pop() {
+            let random: Vec<i64> = some.iter().map(|_| i64::from_le_bytes(crate::crypto::random())).collect();
+            let req = f::messages::ForwardMessages {
+                silent: true,
+                background: false,
+                with_my_score: false,
+                drop_author: true,
+                drop_media_captions: false,
+                noforwards: false,
+                allow_paid_floodskip: false,
+                from_ephemeral: false,
+                from_peer: self.peer()?,
+                id: some.clone(),
+                random_id: random.clone(),
+                to_peer: self.spare()?.into(),
+                top_msg_id: None,
+                reply_to: None,
+                schedule_date: None,
+                schedule_repeat_period: None,
+                send_as: None,
+                quick_reply_shortcut: None,
+                effect: None,
+                video_timestamp: None,
+                allow_paid_stars: None,
+                suggested_post: None,
+            };
+            let u = match self.ask_spare(&req).await {
+                Ok(e::Updates::Updates(u)) => u.updates,
+                Ok(e::Updates::Combined(u)) => u.updates,
+                Ok(other) => return odd(other),
+                // One of them is gone: find out which.
+                Err(Error::Rpc(e)) if e.is("MESSAGE_ID_INVALID") || e.is("MESSAGE_IDS_EMPTY") => {
+                    if some.len() > 1 {
+                        let (a, b) = some.split_at(some.len() / 2);
+                        left.extend([a.to_vec(), b.to_vec()]);
+                    }
+                    continue;
+                }
+                // It was done, but the answer was lost. Two copies do no harm.
+                Err(Error::Rpc(e)) if e.is("RANDOM_ID_DUPLICATE") && again < 3 => {
+                    again += 1;
+                    left.push(some);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            for u in u {
+                if let e::Update::MessageId(m) = u
+                    && let Some(n) = random.iter().position(|r| *r == m.random_id)
+                {
+                    out.push((some[n], m.id));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn spare_send(&self, up: &Upload, name: &str, caption: &str) -> Result<i32> {
+        let req = f::messages::SendMedia {
+            silent: true,
+            background: false,
+            clear_draft: false,
+            noforwards: false,
+            update_stickersets_order: false,
+            invert_media: false,
+            allow_paid_floodskip: false,
+            peer: self.spare()?.into(),
+            reply_to: None,
+            media: Tg::document(up, name).into(),
+            message: caption.into(),
+            random_id: i64::from_le_bytes(crate::crypto::random()),
+            reply_markup: None,
+            entities: None,
+            schedule_date: None,
+            schedule_repeat_period: None,
+            send_as: None,
+            quick_reply_shortcut: None,
+            effect: None,
+            allow_paid_stars: None,
+            suggested_post: None,
+        };
+        let u = self.ask_spare(&req).await?;
+        Tg::sent(u).last().copied().map_or_else(|| odd("no message came back"), Ok)
+    }
+
+    pub async fn spare_pinned(&self) -> Result<Option<Message>> {
+        let req = f::channels::GetMessages { channel: self.spare_channel()?, id: vec![e::InputMessage::Pinned] };
+        match self.ask_spare(&req).await {
+            Err(Error::Rpc(e)) if e.is("MESSAGE_IDS_EMPTY") => Ok(None),
+            r => Ok(Tg::list(r?).into_iter().next()),
+        }
+    }
+
+    pub async fn spare_read(&self, m: &Message, at: u64, len: usize) -> Result<Vec<u8>> {
+        let Some(doc) = &m.doc else { return odd("no document") };
+        let location = t::InputDocumentFileLocation { id: doc.id, access_hash: doc.hash, file_reference: doc.reference.clone(), thumb_size: String::new() };
+        let req = f::upload::GetFile { precise: true, cdn_supported: false, location: location.into(), offset: at as i64, limit: aligned_len(len) };
+        match self.get_file(doc.dc, &req, Patience::For(Duration::from_secs(120))).await? {
+            e::upload::File::File(f) => {
+                let mut b = f.bytes;
+                b.truncate(len);
+                Ok(b)
+            }
+            other => odd(other),
+        }
+    }
+
+    pub async fn spare_pin(&self, id: i32) -> Result<()> {
+        let req = f::messages::UpdatePinnedMessage { silent: true, unpin: false, pm_oneside: false, peer: self.spare()?.into(), id };
+        self.ask_spare(&req).await.map(|_| ())
+    }
+
+    pub async fn spare_delete(&self, ids: &[i32]) -> Result<()> {
+        self.ask_spare(&f::channels::DeleteMessages { channel: self.spare_channel()?, id: ids.to_vec() }).await.map(|_| ())
     }
 
     /// Waits until the bot hears of a channel: it was added to one, or
-    /// something was posted in one it's in.
-    pub async fn hear_channel(&self) -> Result<Channel> {
-        let Some(mut rx) = self.heard.lock().take() else { return odd("already listening") };
+    /// something was posted in one it's in. `but` this one.
+    pub async fn hear_channel(&self, but: Option<i64>) -> Result<Channel> {
+        /// Puts it back, even if whoever listens goes away.
+        struct Ear<'a>(&'a Mutex<Option<mpsc::UnboundedReceiver<UpdatesLike>>>, Option<mpsc::UnboundedReceiver<UpdatesLike>>);
+        impl Drop for Ear<'_> {
+            fn drop(&mut self) {
+                *self.0.lock() = self.1.take();
+            }
+        }
+        let taken = self.heard.lock().take();
+        if taken.is_none() {
+            return odd("already listening");
+        }
+        let mut ear = Ear(&self.heard, taken);
+        let rx = ear.1.as_mut().expect("just taken");
         let found = loop {
             // Without this, nothing is sent our way.
             self.ask(&f::updates::GetState {}, Patience::Endless).await?;
@@ -584,11 +758,10 @@ impl Tg {
                 e::Updates::Combined(u) => u.chats,
                 _ => continue,
             };
-            if let Some(c) = chats.into_iter().find_map(|c| if let e::Chat::Channel(c) = c { (!c.left).then_some(c) } else { None }) {
+            if let Some(c) = chats.into_iter().find_map(|c| if let e::Chat::Channel(c) = c { (!c.left && Some(c.id) != but).then_some(c) } else { None }) {
                 break Channel { id: c.id, title: c.title };
             }
         };
-        *self.heard.lock() = Some(rx);
         Ok(found)
     }
 
@@ -618,15 +791,19 @@ impl Tg {
         }
     }
 
-    async fn some_messages(&self, ids: Vec<e::InputMessage>, patience: Patience) -> Result<Vec<Message>> {
-        let r = self.ask(&f::channels::GetMessages { channel: self.input_channel()?, id: ids }, patience).await?;
+    fn list(r: e::messages::Messages) -> Vec<Message> {
         let list = match r {
             e::messages::Messages::Messages(m) => m.messages,
             e::messages::Messages::Slice(m) => m.messages,
             e::messages::Messages::ChannelMessages(m) => m.messages,
             e::messages::Messages::NotModified(_) => vec![],
         };
-        let list: Vec<Message> = list.into_iter().filter_map(Tg::message).collect();
+        list.into_iter().filter_map(Tg::message).collect()
+    }
+
+    async fn some_messages(&self, ids: Vec<e::InputMessage>, patience: Patience) -> Result<Vec<Message>> {
+        let r = self.ask(&f::channels::GetMessages { channel: self.input_channel()?, id: ids }, patience).await?;
+        let list = Tg::list(r);
         list.iter().for_each(|m| self.remember(m));
         Ok(list)
     }
@@ -710,14 +887,9 @@ impl Tg {
         if ok { Ok(()) } else { odd("a block wasn't kept") }
     }
 
-    /// Posts an uploaded document. The same `random` never posts twice.
-    ///
-    /// Telegram counts posts, some twenty a minute, and takes up to ten
-    /// documents in one. So whatever comes while a post is under way, or has
-    /// to wait, goes together in the next.
-    pub async fn send(self: &Arc<Self>, up: &Upload, name: &str, caption: &str, random: i64) -> Result<Message> {
+    fn document(up: &Upload, name: &str) -> t::InputMediaUploadedDocument {
         let file: e::InputFile = if up.big() { t::InputFileBig { id: up.file, parts: up.blocks(), name: name.into() }.into() } else { t::InputFile { id: up.file, parts: up.blocks(), name: name.into(), md5_checksum: String::new() }.into() };
-        let media = t::InputMediaUploadedDocument {
+        t::InputMediaUploadedDocument {
             nosound_video: false,
             force_file: true,
             spoiler: false,
@@ -729,7 +901,16 @@ impl Tg {
             video_cover: None,
             video_timestamp: None,
             ttl_seconds: None,
-        };
+        }
+    }
+
+    /// Posts an uploaded document. The same `random` never posts twice.
+    ///
+    /// Telegram counts posts, some twenty a minute, and takes up to ten
+    /// documents in one. So whatever comes while a post is under way, or has
+    /// to wait, goes together in the next.
+    pub async fn send(self: &Arc<Self>, up: &Upload, name: &str, caption: &str, random: i64) -> Result<Message> {
+        let media = Tg::document(up, name);
         // Big files take Telegram a moment to put together.
         let ready = self.call(&self.main, None, &f::messages::UploadMedia { business_connection_id: None, peer: self.peer()?, media: media.into() }, Duration::from_secs(120), Patience::Endless).await?;
         let doc = match ready {

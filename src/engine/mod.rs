@@ -6,6 +6,7 @@ mod check;
 mod down;
 mod list;
 mod own;
+mod spare;
 #[cfg(test)]
 mod tests;
 mod up;
@@ -15,6 +16,7 @@ pub use down::{Get, GetKind, ReadError};
 pub use check::{Checked, Found, Step};
 pub use list::{Fit, Restore, fits};
 pub use own::Album;
+pub use spare::SpareState;
 pub use work::Work;
 
 pub use backup::Backup;
@@ -257,6 +259,8 @@ pub struct Engine {
     go_down: Notify,
     go_list: Notify,
     go_small: Notify,
+    go_spare: Notify,
+    spare_problem: Mutex<Option<String>>,
     pub paused: AtomicBool,
     ready: tokio::sync::watch::Sender<bool>,
     /// The channel can be used, though the list may not be here yet.
@@ -366,6 +370,8 @@ impl Engine {
             go_down: Notify::new(),
             go_list: Notify::new(),
             go_small: Notify::new(),
+            go_spare: Notify::new(),
+            spare_problem: Default::default(),
             paused: AtomicBool::new(false),
             ready: tokio::sync::watch::channel(false).0,
             joined: tokio::sync::watch::channel(false).0,
@@ -401,6 +407,10 @@ impl Engine {
         {
             let e = e.clone();
             tasks.push(self.rt.spawn(async move { e.run_small().await }).abort_handle());
+        }
+        {
+            let e = e.clone();
+            tasks.push(self.rt.spawn(async move { e.run_spare().await }).abort_handle());
         }
         for lane in 0..up::LANES {
             let e = e.clone();

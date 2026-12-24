@@ -273,8 +273,14 @@ impl Index {
 
     /// Everything other computers can use: folders, and files that are up.
     pub fn list(&self) -> Vec<u8> {
+        Index::pack(&self.shared().collect::<Vec<_>>())
+    }
+    pub fn shared(&self) -> impl Iterator<Item = &Item> {
         let old = now() - REMEMBER_DEAD;
-        let l: Vec<&Item> = self.items.values().filter(|i| if i.dead { i.rev > old } else { i.is_up() }).collect();
+        self.items.values().filter(move |i| if i.dead { i.rev > old } else { i.is_up() })
+    }
+
+    pub fn pack(l: &[&Item]) -> Vec<u8> {
         let mut b = vec![1];
         b.extend(zstd::encode_all(&write(&l)[..], 6).expect("compressing in memory works"));
         b

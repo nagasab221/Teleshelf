@@ -39,13 +39,14 @@ pub struct Fake {
     pub lose: AtomicU32,
     pub sent: AtomicU64,
     pub given: AtomicU64,
+    spare: Mutex<Option<Arc<Fake>>>,
 }
 
 impl Fake {
     pub fn new(dir: PathBuf) -> Arc<Fake> {
         std::fs::create_dir_all(&dir).expect("a folder for the pretend channel");
         let book = std::fs::read(dir.join("book.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Book { next: 1, ..Default::default() });
-        Arc::new(Fake { dir, book: Mutex::new(book), blocks: Default::default(), status: watch::channel(Status::default()).0, offline: Default::default(), joined: Default::default(), slow: Default::default(), speed: Default::default(), lane: Default::default(), forget: Default::default(), lose: Default::default(), sent: Default::default(), given: Default::default() })
+        Arc::new(Fake { dir, book: Mutex::new(book), blocks: Default::default(), status: watch::channel(Status::default()).0, offline: Default::default(), joined: Default::default(), slow: Default::default(), speed: Default::default(), lane: Default::default(), forget: Default::default(), lose: Default::default(), sent: Default::default(), given: Default::default(), spare: Default::default() })
     }
     fn save(&self, b: &Book) {
         std::fs::write(self.dir.join("book.json"), serde_json::to_vec(b).expect("json")).expect("saving");
@@ -179,6 +180,53 @@ impl Fake {
         }
         self.save(&book);
         Ok(())
+    }
+
+    // ---- the spare channel: another one in a folder of this one ----
+
+    /// The spare as a channel of its own, as it's after switching to it.
+    pub fn spare(&self) -> Arc<Fake> {
+        self.spare.lock().get_or_insert_with(|| Fake::new(self.dir.join("spare"))).clone()
+    }
+    pub async fn spare_open(&self, channel: i64) -> Result<crate::tg::Channel> {
+        self.trip(0, Patience::Endless).await?;
+        self.spare().connect(Patience::Endless).await?;
+        Ok(crate::tg::Channel { id: channel, title: "Pretend spare".into() })
+    }
+    pub async fn spare_copy(&self, ids: &[i32]) -> Result<Vec<(i32, i32)>> {
+        assert!(ids.len() <= 100);
+        self.trip(0, Patience::Endless).await?;
+        let (book, to) = (self.book.lock(), self.spare());
+        let mut there = to.book.lock();
+        let mut out = vec![];
+        for id in ids {
+            let Some(m) = book.messages.get(id) else { continue };
+            let new = there.next;
+            there.next += 1;
+            std::fs::copy(self.doc_path(*id), to.doc_path(new)).expect("copying");
+            there.messages.insert(new, (m.0.clone(), m.1, m.2.clone(), i64::from_le_bytes(crate::crypto::random())));
+            out.push((*id, new));
+        }
+        to.save(&there);
+        Ok(out)
+    }
+    pub async fn spare_send(&self, up: &Upload, name: &str, caption: &str) -> Result<i32> {
+        let to = self.spare();
+        let l: Vec<_> = self.blocks.lock().extract_if(|k, _| k.0 == up.file).collect();
+        to.blocks.lock().extend(l);
+        Ok(to.send(up, name, caption, i64::from_le_bytes(crate::crypto::random())).await?.id)
+    }
+    pub async fn spare_pinned(&self) -> Result<Option<Message>> {
+        self.spare().pinned(Patience::Endless).await
+    }
+    pub async fn spare_read(&self, m: &Message, at: u64, len: usize) -> Result<Vec<u8>> {
+        self.spare().read(m.id, at, len, Patience::Endless).await
+    }
+    pub async fn spare_pin(&self, id: i32) -> Result<()> {
+        self.spare().pin(id, true).await
+    }
+    pub async fn spare_delete(&self, ids: &[i32]) -> Result<()> {
+        self.spare().delete(ids).await
     }
 
     pub async fn pinned(&self, p: Patience) -> Result<Option<Message>> {

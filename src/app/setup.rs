@@ -568,7 +568,7 @@ impl Setup {
             }
             let mut told = false;
             loop {
-                let c = match tg.hear_channel().await {
+                let c = match tg.hear_channel(None).await {
                     Ok(c) => c,
                     Err(_) => {
                         tokio::time::sleep(Duration::from_secs(5)).await;

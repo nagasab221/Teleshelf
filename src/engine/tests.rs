@@ -820,3 +820,65 @@ async fn large_videos_get_a_small_version() {
     assert!(c.size * 2 < std::fs::metadata(&v).unwrap().len());
     assert_eq!(a.e.small_left(), 0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_spare_channel_is_a_whole_shelf() {
+    let w = world();
+    let a = pc(&w.fake, &w.key);
+    for i in 0..120 {
+        w.file(&format!("In/f{i:03}"), 1000 + i);
+    }
+    let (_, big) = w.file("In/big", 7 * BLOCK_PLAIN + 5);
+    a.e.add_paths(Id::ROOT, vec![w.files.path().join("In")]);
+    until("adding", || a.e.look(|ix| ix.all().count()) == 122).await;
+    a.all_up().await;
+    a.e.set_spare(Some((2, "Spare".into())));
+    let whole = |pc: &Pc| pc.e.spare_state().is_some_and(|s| s.whole > 0 && s.there == s.of);
+    until("the copies", || whole(&a)).await;
+    let s = a.e.spare_state().unwrap();
+    assert_eq!((s.there, s.of, s.problem), (123, 123, None));
+    let there = w.fake.spare();
+    assert_eq!(there.count(), 124);
+
+    // Like that, on an empty computer.
+    let b = pc(&there, &w.key);
+    until("the spare as a shelf", || b.e.is_ready()).await;
+    assert_eq!(b.paths(), a.paths());
+    assert_eq!(b.text("In/big").await, big);
+    b.e.stop(Duration::ZERO).await;
+
+    // A second computer of the main channel doesn't copy it all again.
+    a.e.publish_now().await.unwrap();
+    let c = pc(&w.fake, &w.key);
+    until("the list", || c.e.is_ready()).await;
+    c.e.set_spare(Some((2, "Spare".into())));
+    until("its own idea of the copies", || whole(&c)).await;
+    assert!(there.count() <= 125, "{}", there.count());
+    c.e.stop(Duration::ZERO).await;
+
+    // The main channel is lost, just after something was added: one that's
+    // still here, one that isn't.
+    let a = a.restart(&w.fake, &w.key).await;
+    until("ready", || a.e.is_ready()).await;
+    a.e.pause(true);
+    let (_, late) = w.file("late", 5000);
+    a.e.add_path(Id::ROOT, &w.files.path().join("late"));
+    let gone = a.e.look(|ix| ix.find("In/f000")).unwrap();
+    let kept = a.e.look(|ix| ix.find("In/f001")).unwrap();
+    a.e.read(kept, 0, 10, Duration::from_secs(5)).await.unwrap();
+    let mut m = a.e.copies();
+    for id in [gone, kept] {
+        m.remove(&a.e.content(id).unwrap().parts[0].msg);
+    }
+    a.e.keep_copies(&m);
+    let (channel, title, lost) = a.e.move_to_spare().await.unwrap();
+    assert_eq!((channel, title.as_str(), lost), (2, "Spare", 1));
+    let a = a.restart(&there, &w.key).await;
+    until("ready there", || a.e.is_ready()).await;
+    a.all_up().await;
+    assert_eq!(a.text("In/big").await, big);
+    assert_eq!(a.text("late").await, late);
+    assert_eq!(a.text("In/f001").await.len(), 1001);
+    assert_eq!(a.e.verify(|_, _| {}).await.unwrap(), [gone]);
+    assert!(a.e.spare_state().is_none());
+}

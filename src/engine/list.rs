@@ -2,7 +2,7 @@
 //! and putting everything back on an empty computer.
 
 use super::*;
-use crate::crypto::{self, BLOCK, BLOCK_PLAIN};
+use crate::crypto::{self, BLOCK};
 use crate::model::{Caption, Label, ListLabel, Part};
 use crate::tg::{Error, Message, Patience};
 
@@ -171,19 +171,25 @@ impl Engine {
         }
     }
 
-    /// Reads a list from the channel and takes in what's newer. `None` if it
-    /// isn't one of ours.
-    async fn take_list(&self, m: &Message) -> Result<Option<ListLabel>, Error> {
+    /// What's in a list, `None` if it isn't one of ours.
+    pub(super) async fn read_list_at(&self, m: &Message, spare: bool) -> Result<Option<(Vec<Item>, ListLabel)>, Error> {
         let Some(Caption::List(l)) = Caption::read(&self.label_key, &m.text) else { return Ok(None) };
         let Some(doc) = &m.doc else { return Ok(None) };
         let mut bytes = vec![];
         for b in 0..doc.size.div_ceil(BLOCK as u64) {
             let len = (doc.size - b * BLOCK as u64).min(BLOCK as u64) as usize;
-            let sealed = self.remote.read(m.id, b * BLOCK as u64, len, Patience::Endless).await?;
+            let at = b * BLOCK as u64;
+            let sealed = if spare { self.remote.spare_read(m, at, len).await? } else { self.remote.read(m.id, at, len, Patience::Endless).await? };
             let Ok(p) = crypto::open_block(&self.list_key, &l.sid.0, b, &sealed) else { return Ok(None) };
             bytes.extend(p);
         }
-        let Some(list) = Index::read_list(&bytes) else { return Ok(None) };
+        Ok(Index::read_list(&bytes).map(|list| (list, l)))
+    }
+
+    /// Reads a list from the channel and takes in what's newer. `None` if it
+    /// isn't one of ours.
+    async fn take_list(&self, m: &Message) -> Result<Option<ListLabel>, Error> {
+        let Some((list, l)) = self.read_list_at(m, false).await? else { return Ok(None) };
         let mut c = self.change();
         let st = &mut *c.st;
         let litter = st.index.merge(list);
@@ -309,13 +315,7 @@ impl Engine {
             let items = st.index.all().filter(|i| !i.is_dir()).count() as u32;
             (bytes, st.index.shared_changes, st.litter.clone(), ListLabel { sid: Id::new(), made: now(), device: self.device, upto, items })
         };
-        let up = Upload { file: i64::from_le_bytes(crypto::random()), bytes: bytes.chunks(BLOCK_PLAIN).map(|c| crypto::sealed_len(c.len() as u64)).sum() };
-        for (n, c) in bytes.chunks(BLOCK_PLAIN).enumerate() {
-            let sealed = crypto::seal_block(&self.list_key, &label.sid.0, n as u64, c);
-            let len = sealed.len();
-            self.remote.upload_block(&up, n as i32, sealed).await?;
-            self.up.add(len);
-        }
+        let up = self.send_list_blocks(&bytes, &label).await?;
         let name = format!("{:016x}.shelf", up.file as u64);
         let m = self.remote.send(&up, &name, &Caption::List(label).text(&self.label_key), i64::from_le_bytes(crypto::random())).await?;
         let old = {
