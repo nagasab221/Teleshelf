@@ -22,6 +22,13 @@ stop() {
 if [ "${1:-}" = "--remove" ]; then
     stop
     rm -f "$bin" "$app" "$menu" "$icons/256x256/apps/teleshelf.png" "$icons/scalable/apps/teleshelf.svg" "$config/autostart/teleshelf.desktop"
+    # The empty folder the shelf was shown in. It's read-only on purpose.
+    at=$(sed -n 's/^ *"folder": "\(.*\)",*$/\1/p' "$config/teleshelf/settings.json" 2>/dev/null || true)
+    if [ -n "$at" ] && [ -d "$at" ] && ! mountpoint -q "$at"; then
+        chmod u+w "$at"
+        rm -f "$at/Start Teleshelf to see your files.txt"
+        rmdir "$at" 2>/dev/null || true
+    fi
     echo "Teleshelf is gone. Your settings are still in $config/teleshelf and $data/teleshelf."
     exit 0
 fi

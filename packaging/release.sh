@@ -2,6 +2,8 @@
 # Makes a file to hand to others: the finished program, the installer, a guide.
 set -eu
 cd "$(dirname "$0")/.."
+# No paths of this computer in the program.
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/build"
 cargo build --release --bin teleshelf
 v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 name="teleshelf-$v-linux-$(uname -m)"
