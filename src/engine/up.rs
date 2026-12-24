@@ -384,6 +384,7 @@ impl Engine {
 
         let (path, item) = self.look(|ix| (ix.path(id), ix.get(id).cloned()));
         let item = item.ok_or(Stop::Gone)?;
+        let path = if item.parent == Id::OWN { format!("{}/{path}", list::OWN_PATH) } else { path };
         let label = Label { id, sid: c.sid, made: c.made, part: n, size: c.size, part_blocks: c.part_blocks, key: c.key.0, hash, modified: item.modified, added: item.added, preview: place, facts: c.facts, path, cut: false };
         let mut rest = crypto::seal_block(&c.key, &c.sid.0, first + tail, &last);
         let base = tail * BLOCK as u64;
@@ -455,6 +456,7 @@ impl Engine {
         let mut c = self.change();
         let Some(p) = c.st.here.get(&id).and_then(|h| h.pending.clone()).filter(|p| p.content.sid == sid) else { return Err(Stop::Gone) };
         let size = p.content.size;
+        let from = if let Source::File { path, .. } = &p.source { Some(path.clone()) } else { None };
         let mut content = p.content;
         content.parts.shrink_to_fit();
         let old = c.st.index.edit(id, true, |i| i.content.replace(content)).flatten();
@@ -464,6 +466,8 @@ impl Engine {
         }
         c.st.set_here(id, |h| h.pending = None);
         c.st.done_one(size);
+        drop(c);
+        self.offer_small(id, from);
         Ok(())
     }
 }

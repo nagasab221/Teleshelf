@@ -13,6 +13,14 @@ pub struct Id(pub [u8; 16]);
 impl Id {
     /// The folder everything is in.
     pub const ROOT: Id = Id([0; 16]);
+    /// Places outside of all folders, see `engine::own`: things of
+    /// Teleshelf's own, albums, and which file is in which album.
+    pub const OWN: Id = Id([0xFE; 16]);
+    pub const ALBUMS: Id = Id([0xFD; 16]);
+    pub const MEMBERS: Id = Id([0xFC; 16]);
+    pub fn is_hidden_place(&self) -> bool {
+        matches!(*self, Id::OWN | Id::ALBUMS | Id::MEMBERS)
+    }
     pub fn new() -> Id {
         Id(crypto::random())
     }

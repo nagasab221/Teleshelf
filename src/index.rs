@@ -112,7 +112,7 @@ impl Index {
         self.items.get(&id)
     }
     pub fn is_dir(&self, id: Id) -> bool {
-        id == Id::ROOT || self.get(id).is_some_and(Item::is_dir)
+        id == Id::ROOT || id.is_hidden_place() || self.get(id).is_some_and(Item::is_dir)
     }
     pub fn child(&self, parent: Id, name: &str) -> Option<&Item> {
         self.kids.get(&parent)?.get(name).and_then(|id| self.items.get(id))
@@ -127,7 +127,13 @@ impl Index {
     pub fn trash(&self) -> impl Iterator<Item = &Item> {
         self.trash.iter().rev().filter_map(|(_, id)| self.items.get(id))
     }
+    /// All files and folders of the person's.
     pub fn all(&self) -> impl Iterator<Item = &Item> {
+        self.every().filter(|i| !i.parent.is_hidden_place())
+    }
+    /// With what's hidden. For whoever decides what in the channel, or on
+    /// the disk, is still needed.
+    pub fn every(&self) -> impl Iterator<Item = &Item> {
         self.items.values().filter(|i| !i.dead)
     }
     /// The item and everything below it.
@@ -322,7 +328,7 @@ impl Index {
     /// be gone that the other put something in. Nothing gets lost: it goes to
     /// the top.
     pub fn untangle(&mut self) {
-        let mut good = std::collections::HashSet::from([Id::ROOT]);
+        let mut good = std::collections::HashSet::from([Id::ROOT, Id::OWN, Id::ALBUMS, Id::MEMBERS]);
         let mut lost = vec![];
         for &start in self.items.keys() {
             let (mut at, mut seen) = (start, vec![]);

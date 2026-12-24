@@ -57,6 +57,9 @@ pub async fn fits(remote: &Remote, key: &crypto::RecoveryKey) -> Result<Fit, Err
     Ok(if any { Fit::No } else { Fit::Nothing })
 }
 
+/// The folder in the labels of Teleshelf's own things.
+pub(super) const OWN_PATH: &str = ".teleshelf-own";
+
 /// How often to look whether another computer changed something.
 const NEWS: Duration = Duration::from_secs(300);
 /// After a change, wait this long for more.
@@ -150,7 +153,7 @@ impl Engine {
         });
         let (ours, empty) = {
             let st = self.st.lock();
-            (st.lists.clone(), st.index.all().next().is_none())
+            (st.lists.clone(), st.index.every().next().is_none())
         };
         let pinned = self.remote.pinned(Patience::Endless).await?;
         match pinned {
@@ -276,7 +279,7 @@ impl Engine {
                     None => {
                         let (folder, name) = l.path.rsplit_once('/').unwrap_or(("", &l.path));
                         let folder = if l.cut { format!("Recovered/{folder}") } else { folder.to_string() };
-                        let folder = ix.folders(Id::ROOT, &folder);
+                        let folder = if folder == OWN_PATH { Id::OWN } else { ix.folders(Id::ROOT, &folder) };
                         let mut i = ix.new_item(folder, name, Some(content));
                         i.id = l.id;
                         i.modified = l.modified;
@@ -352,7 +355,7 @@ impl Engine {
         // Better to leave one too many than to delete one that's needed.
         let used: std::collections::HashSet<i32> = {
             let st = self.st.lock();
-            let up = st.index.all().filter_map(|i| i.content.as_ref()).flat_map(|c| c.parts.iter().map(|p| p.msg));
+            let up = st.index.every().filter_map(|i| i.content.as_ref()).flat_map(|c| c.parts.iter().map(|p| p.msg));
             let going = st.here.values().filter_map(|h| h.pending.as_ref()).flat_map(|p| p.content.parts.iter().map(|p| p.msg));
             up.chain(going).collect()
         };

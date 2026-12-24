@@ -122,6 +122,21 @@ fn frame(path: &Path, at: f64) -> Option<image::DynamicImage> {
     image::load(Cursor::new(b), image::ImageFormat::Png).ok()
 }
 
+/// Makes a version of a video that plays while it loads on a slow line: 720
+/// lines, 30 pictures a second, about 2 Mbit/s. False if it can't be done.
+/// Stops when it's dropped.
+pub async fn small(from: &Path, to: &Path) -> bool {
+    let mut c = tokio::process::Command::new("nice");
+    c.args(["-n", "19", "ffmpeg", "-v", "error", "-nostdin", "-y", "-hwaccel", "auto", "-i"]).arg(from);
+    c.args(["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1"]);
+    c.args(["-vf", "fps=30,scale='if(gt(iw,ih),-2,min(720,iw))':'if(gt(iw,ih),min(720,ih),-2)',format=yuv420p"]);
+    c.args(["-c:v", "libx264", "-preset", "veryfast", "-threads", "4", "-crf", "25", "-maxrate", "2M", "-bufsize", "4M", "-g", "60"]);
+    c.args(["-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", "-f", "mp4"]).arg(to);
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+    let Ok(mut child) = c.spawn() else { return false };
+    matches!(tokio::time::timeout(Duration::from_secs(3 * 3600), child.wait()).await, Ok(Ok(s)) if s.success())
+}
+
 /// A preview, if there can be one, and what else can be told. `name` says what
 /// kind of file it is, as the file itself may be called something else.
 pub fn look(path: &Path, name: &str) -> (Option<Vec<u8>>, Facts) {

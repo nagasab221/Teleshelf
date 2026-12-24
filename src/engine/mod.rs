@@ -2,15 +2,19 @@
 //! what comes down.
 
 mod backup;
+mod check;
 mod down;
 mod list;
+mod own;
 #[cfg(test)]
 mod tests;
 mod up;
 mod work;
 
 pub use down::{Get, GetKind, ReadError};
+pub use check::{Checked, Found, Step};
 pub use list::{Fit, Restore, fits};
+pub use own::Album;
 pub use work::Work;
 
 pub use backup::Backup;
@@ -212,11 +216,13 @@ pub struct Limits {
     pub up: u64,
     pub down: u64,
     pub trash_days: u32,
+    /// Make small versions of large videos.
+    pub small: bool,
 }
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { cache: 50_000_000_000, up: 0, down: 0, trash_days: 30 }
+        Limits { cache: 50_000_000_000, up: 0, down: 0, trash_days: 30, small: true }
     }
 }
 
@@ -250,6 +256,7 @@ pub struct Engine {
     go_up: Notify,
     go_down: Notify,
     go_list: Notify,
+    go_small: Notify,
     pub paused: AtomicBool,
     ready: tokio::sync::watch::Sender<bool>,
     /// The channel can be used, though the list may not be here yet.
@@ -358,6 +365,7 @@ impl Engine {
             go_up: Notify::new(),
             go_down: Notify::new(),
             go_list: Notify::new(),
+            go_small: Notify::new(),
             paused: AtomicBool::new(false),
             ready: tokio::sync::watch::channel(false).0,
             joined: tokio::sync::watch::channel(false).0,
@@ -389,6 +397,10 @@ impl Engine {
         {
             let e = e.clone();
             tasks.push(self.rt.spawn(async move { e.run_backups().await }).abort_handle());
+        }
+        {
+            let e = e.clone();
+            tasks.push(self.rt.spawn(async move { e.run_small().await }).abort_handle());
         }
         for lane in 0..up::LANES {
             let e = e.clone();
@@ -534,7 +546,7 @@ impl Engine {
                 None if ups.contains_key(id) => Going2::Now,
                 None => Going2::Waiting,
             };
-            out.push((p.queued, Transfer { id: *id, name: i.name.clone(), done: whole + going, size: c.size, state, part: (c.parts.len() as u32 + 1).min(c.part_count()), parts: c.part_count(), kind: Way::Up }));
+            out.push((p.queued, Transfer { id: *id, name: Engine::small_name_of(&st.index, i).unwrap_or_else(|| i.name.clone()), done: whole + going, size: c.size, state, part: (c.parts.len() as u32 + 1).min(c.part_count()), parts: c.part_count(), kind: Way::Up }));
         }
         for g in &st.gets {
             let state = match &g.failed {
@@ -793,6 +805,7 @@ impl Engine {
                 self.purge(&gone);
             }
         }
+        self.clear_own();
         self.trim_cache(limits.cache);
     }
 
@@ -802,7 +815,7 @@ impl Engine {
         let (mut known, mut stay) = (HashMap::new(), std::collections::HashSet::new());
         {
             let st = self.st.lock();
-            for i in st.index.all() {
+            for i in st.index.every() {
                 if let Some(c) = &i.content {
                     known.insert(c.sid, c.size);
                 }

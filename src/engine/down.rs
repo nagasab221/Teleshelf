@@ -78,7 +78,7 @@ impl Engine {
     }
 
     /// One block, straight from the channel.
-    async fn fetch(&self, c: &Content, block: u64, patience: Patience) -> Result<Vec<u8>, ReadError> {
+    pub(super) async fn fetch(&self, c: &Content, block: u64, patience: Patience) -> Result<Vec<u8>, ReadError> {
         let part = (block / c.part_blocks as u64) as usize;
         let Some(p) = c.parts.get(part) else { return Err(ReadError::Lost("it isn't in the channel yet".into())) };
         let at = (block % c.part_blocks as u64) * BLOCK as u64;

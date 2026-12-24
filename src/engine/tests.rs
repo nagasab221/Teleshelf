@@ -681,3 +681,142 @@ async fn a_backed_up_folder_stays_up_to_date() {
     assert!(pc.e.transfers().is_empty() && pc.e.backups().is_empty());
     assert!(root.join("one.bin").exists());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whats_hidden_travels_but_isnt_shown() {
+    let w = world();
+    let a = pc(&w.fake, &w.key);
+    let (p, _) = w.file("Photos/a.jpg", 900_000);
+    let (q, _) = w.file("Photos/b.jpg", 1000);
+    std::fs::copy(&q, w.files.path().join("Photos/c.jpg")).unwrap();
+    a.e.add_paths(Id::ROOT, vec![p.parent().unwrap().into()]);
+    until("adding", || a.e.look(|ix| ix.all().count()) == 4).await;
+    a.all_up().await;
+    let id = |pc: &Pc, p: &str| pc.e.look(|ix| ix.find(p)).unwrap();
+    let (f, g) = (id(&a, "Photos/a.jpg"), id(&a, "Photos/b.jpg"));
+    // The same picture twice.
+    let t = a.e.twins();
+    assert!(t.len() == 1 && t[0].len() == 2 && t[0].contains(&g), "{t:?}");
+
+    let album = a.e.new_album("Summer").unwrap();
+    a.e.add_to_album(album, &[f, g]);
+    a.e.add_to_album(album, &[f]);
+    a.e.set_pinned(f, true);
+    let back = a.e.set_background(Some(&noise(5000))).unwrap();
+    let sid = a.e.content(f).unwrap().sid;
+    let small = a.dir.path().join("small");
+    std::fs::write(&small, noise(700_000)).unwrap();
+    let small = a.e.add_own(&format!("{}-{}.mp4", f.hex(), sid.hex()), &small).unwrap();
+    assert_eq!(a.e.small_of(f), Some(small));
+    a.all_up().await;
+    a.e.publish_now().await.unwrap();
+    assert_eq!(a.e.look(|ix| (ix.all().count(), ix.every().count())), (4, 9));
+    assert_eq!(a.paths().len(), 4);
+
+    // Another computer has it all, and nothing in odd places.
+    let b = pc(&w.fake, &w.key);
+    until("the list", || b.e.is_ready()).await;
+    assert_eq!(b.paths(), a.paths());
+    let l = b.e.albums();
+    assert!(l.len() == 1 && l[0].name == "Summer" && l[0].files.len() == 2);
+    assert!(b.e.look(|ix| ix.get(f).unwrap().pinned));
+    assert_eq!((b.e.small_of(f), b.e.background()), (Some(small), Some(back)));
+    assert_eq!(b.e.read(small, 0, 10, Duration::from_secs(5)).await.unwrap().len(), 10);
+    // Clearing the cache knows them.
+    b.e.trim_cache(u64::MAX);
+    assert!(b.e.here(small).0 > 0);
+
+    // In the trash it's not in the album, but it can come back.
+    b.e.trash(&[f]);
+    b.e.clear_own();
+    assert_eq!(b.e.albums()[0].files, [g]);
+    b.e.restore_items(&[f]);
+    assert_eq!(b.e.albums()[0].files.len(), 2);
+    b.e.take_from_album(album, &[g]);
+    assert_eq!(b.e.albums()[0].files, [f]);
+
+    // Without the list, from the labels alone: what's ours isn't put among
+    // the person's files.
+    a.e.stop(Duration::ZERO).await;
+    b.e.stop(Duration::ZERO).await;
+    let msgs = w.fake.count();
+    w.fake.delete(&b.e.list_messages()).await.unwrap();
+    w.fake.delete(&a.e.list_messages()).await.unwrap();
+    assert!(w.fake.count() < msgs);
+    let c = pc(&w.fake, &w.key);
+    until("the labels", || c.e.is_ready()).await;
+    assert_eq!(c.paths(), a.paths());
+    assert_eq!((c.e.small_of(f), c.e.background()), (Some(small), Some(back)));
+
+    // It goes when the file goes, and its messages with it.
+    c.e.purge(&[f]);
+    c.e.clear_own();
+    assert!(c.e.look(|ix| ix.get(small).is_none()));
+    c.e.publish_now().await.unwrap();
+    assert!(c.e.look(|ix| ix.get(back).is_some()));
+    // b, c, the background and the list.
+    assert_eq!(w.fake.count(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whats_safe_to_delete_is_told_for_sure() {
+    let w = world();
+    let a = pc(&w.fake, &w.key);
+    let mut all = vec![];
+    for (i, size) in [0, 10, 3 * BLOCK_PLAIN, 7 * BLOCK_PLAIN + 5, 2_000_000].into_iter().enumerate() {
+        all.push(w.file(&format!("In/f{i}"), size).0);
+    }
+    a.e.add_paths(Id::ROOT, vec![w.files.path().join("In")]);
+    until("adding", || a.e.look(|ix| ix.all().count()) == 6).await;
+    a.all_up().await;
+    let go = || a.e.clone().check_folder(w.files.path().into(), |_| {});
+    let names = |l: &[(PathBuf, u64)]| l.iter().map(|x| x.0.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
+    let r = go().await.unwrap();
+    assert_eq!((r.safe.len(), r.missing.len(), r.broken.len()), (5, 0, 0));
+    assert!(r.loaded > 0 && r.loaded <= 20 << 20);
+
+    // Never added, and changed by one byte without looking any different.
+    w.file("other", 10);
+    let when = std::fs::metadata(&all[4]).unwrap().modified().unwrap();
+    let f = std::fs::File::options().write(true).open(&all[4]).unwrap();
+    f.write_all_at(&[!std::fs::read(&all[4]).unwrap()[1_999_999]], 1_999_999).unwrap();
+    f.set_modified(when).unwrap();
+    // A part that's gone from the channel, one that's damaged.
+    let msg = |n: usize, p: usize| a.e.look(|ix| ix.get(ix.find(&format!("In/f{n}")).unwrap()).unwrap().content.clone()).unwrap().parts[p].msg;
+    w.fake.delete(&[msg(2, 0)]).await.unwrap();
+    let doc = std::fs::File::options().write(true).open(w.fake.doc_path(msg(3, 1))).unwrap();
+    for b in 0..3 {
+        doc.write_all_at(&noise(4096), b * crate::crypto::BLOCK as u64 + 8192).unwrap();
+    }
+    let r = go().await.unwrap();
+    assert_eq!(names(&r.missing), ["f4", "other"]);
+    assert_eq!(names(&r.broken), ["f2", "f3"]);
+    assert_eq!(r.safe.iter().map(|f| f.path.clone()).collect::<Vec<_>>(), all[..2]);
+
+    // Changed after the check: left alone.
+    std::fs::write(&all[1], b"new").unwrap();
+    assert_eq!(a.e.trash_here(&r.safe[1..]).0, 0);
+    assert!(all[1].exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn large_videos_get_a_small_version() {
+    let w = world();
+    let a = pc(&w.fake, &w.key);
+    let v = w.files.path().join("film.mp4");
+    // Noise doesn't get small when it's packed, so it's large enough.
+    let made = std::process::Command::new("ffmpeg").args(["-v", "error", "-f", "lavfi", "-i", "nullsrc=s=1920x1080:r=60:d=3,geq=random(1)*255:128:128", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-pix_fmt", "yuv420p"]).arg(&v).status();
+    if !made.is_ok_and(|s| s.success()) {
+        return;
+    }
+    a.e.add_paths(Id::ROOT, vec![v.clone()]);
+    until("the film", || a.e.look(|ix| ix.find("film.mp4").is_some_and(|i| ix.get(i).unwrap().is_up()))).await;
+    let id = a.e.look(|ix| ix.find("film.mp4")).unwrap();
+    until("the small one", || a.e.small_of(id).is_some()).await;
+    a.all_up().await;
+    let s = a.e.small_of(id).unwrap();
+    let c = a.e.content(s).unwrap();
+    assert_eq!((c.facts.width, c.facts.height), (1280, 720));
+    assert!(c.size * 2 < std::fs::metadata(&v).unwrap().len());
+    assert_eq!(a.e.small_left(), 0);
+}

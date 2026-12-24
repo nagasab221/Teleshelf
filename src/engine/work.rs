@@ -216,7 +216,7 @@ impl Engine {
             }
         }
         // New files without anything behind them.
-        let empty: Vec<Id> = st.index.all().filter(|i| !i.is_up() && st.here.get(&i.id).is_none_or(|h| h.pending.is_none())).map(|i| i.id).collect();
+        let empty: Vec<Id> = st.index.every().filter(|i| !i.is_up() && st.here.get(&i.id).is_none_or(|h| h.pending.is_none())).map(|i| i.id).collect();
         empty.into_iter().for_each(|id| st.index.forget(id));
     }
 
