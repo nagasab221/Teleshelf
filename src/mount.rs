@@ -381,7 +381,7 @@ impl Filesystem for Fs {
             let near = offset.abs_diff(last.swap(end, Relaxed)) <= 4 << 20;
             let run = if near { run.fetch_add(1, Relaxed) + 1 } else { run.swap(0, Relaxed).min(0) };
             if run >= 2 {
-                s.e.ahead(id, end / BLOCK_PLAIN as u64, (run / 2).clamp(2, 12));
+                s.e.ahead(id, end / BLOCK_PLAIN as u64, run.clamp(3, 12));
             }
             match s.e.read(id, offset, size as usize, s.patience()).await {
                 Ok(b) => reply.data(&b),

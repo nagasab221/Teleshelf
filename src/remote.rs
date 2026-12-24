@@ -28,7 +28,9 @@ impl Remote {
         match self {
             Remote::Tg(t) => {
                 t.connect(p).await?;
-                t.use_channel(channel, p).await
+                let c = t.use_channel(channel, p).await?;
+                t.warm_up();
+                Ok(c)
             }
             #[cfg(any(test, debug_assertions))]
             Remote::Fake(f) => {

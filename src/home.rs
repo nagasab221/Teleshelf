@@ -151,6 +151,11 @@ impl Home {
         }
     }
 
+    /// There was no password store to put them in.
+    pub fn had_no_store(&self) -> bool {
+        !self.in_file() && self.secrets_file().exists()
+    }
+
     fn in_file(&self) -> bool {
         std::env::var_os("TELESHELF_SECRETS_IN_FILE").is_some()
     }

@@ -38,7 +38,9 @@ pub fn button_at(ui: &mut Ui, t: &Th, rect: Rect, label: &str, kind: Kind, on: b
     let round = (rect.height() / 2.0).min(10.0);
     let (fill, ink) = match kind {
         Kind::Main => (mix(t.button, Color32::WHITE, h * 0.10), Th::ON),
-        Kind::Soft => (mix(t.soft, t.accent, h * 0.12), t.ink),
+        Kind::Soft if t.dark => (mix(t.soft, t.accent, h * 0.12), t.ink),
+        // Seen on white as well as on the blue behind chats.
+        Kind::Soft => (t.button.gamma_multiply(0.13 + h * 0.08), t.ink),
         Kind::Link => (t.accent.gamma_multiply(h * 0.12), t.link),
         Kind::Danger => (t.danger.gamma_multiply(0.14 + h * 0.10), t.danger),
     };

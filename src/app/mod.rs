@@ -468,6 +468,9 @@ impl App {
                         self.tray = tray::Tray::start(self.post.clone(), &self.rt);
                     }
                     self.enter(o);
+                    if self.home.had_no_store() {
+                        self.say(format!("No password store was found, so your codes are in a file only you can read: {}", nice(&self.home.config.join("secrets.json"))));
+                    }
                 }
             }
             Msg::Viewed(id, img) => {

@@ -210,7 +210,7 @@ pub fn risks(f: &mut Flow) {
     let c = COLOURS[1];
     f.point(Ic::Warn, c, "Telegram may put an end to it", "Teleshelf isn't made or approved by Telegram, and Telegram's rules for bots don't allow using them as cloud storage. It could remove the bot or the channel, or limit your account, without a warning. If only the bot goes, you make a new one and carry on. **If the channel goes, the files in it are gone.**");
     f.point(Ic::Copy, c, "Keep another copy of what you can't lose", "Think of the shelf as extra room. It shouldn't be the only place for your photos or your work.");
-    f.point(Ic::Key, c, "The recovery key is the only way in", "You get it in a few minutes. Without it nobody can open the files on another computer, or after this one breaks. Not you, not us, not Telegram.");
+    f.point(Ic::Key, c, "The recovery key is the only way in", "The setup makes it and shows it to you. Without it nobody can open the files on another computer, or after this one breaks. Not you, not us, not Telegram.");
     f.point(Ic::Chat, c, "Leave the channel's messages alone", "Each message Teleshelf posts is a piece of your files. If you delete one in Telegram, that file is broken. Your own messages in between do no harm.");
     f.point(Ic::Up, COLOURS[4], "Large collections take time", "Files go up as fast as your line and Telegram allow. On a line of 10 Mbit/s, 100 GB take about a day. It carries on by itself after a break, but the computer has to be on.");
 }

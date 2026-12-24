@@ -167,35 +167,42 @@ pub fn kind_name(k: Kind) -> &'static str {
     }
 }
 
+/// A folder's picture going by its name. Whole words only, or "from" has a
+/// "rom" in it; the longer ones may go on, as in "wallpapers".
+fn guess(name: &str) -> Ic {
+    let n = name.to_lowercase();
+    let words: Vec<&str> = n.split(|c: char| !c.is_alphanumeric()).map(|w| w.strip_prefix("ال").unwrap_or(w)).filter(|w| !w.is_empty()).collect();
+    let has = |l: &[&str]| l.iter().any(|k| words.iter().any(|w| w == k || w.strip_suffix('s') == Some(k) || (k.chars().count() > 4 && w.starts_with(k))));
+    if has(&["photo", "picture", "pic", "image", "camera", "dcim", "wallpaper", "screenshot", "صور", "كاميرا"]) {
+        Ic::Photo
+    } else if has(&["film", "movie", "video", "footage", "anime", "series", "clip", "أفلام", "افلام", "فيديو", "مسلسلات", "انمي", "أنمي"]) {
+        Ic::Film
+    } else if has(&["music", "song", "audio", "podcast", "موسيقى", "أغاني", "اغاني"]) {
+        Ic::Music
+    } else if has(&["game", "gaming", "save", "minecraft", "emulat", "rom", "ألعاب", "العاب", "عاب"]) {
+        Ic::Game
+    } else if has(&["lecture", "course", "school", "uni", "univers", "study", "studies", "class", "classes", "exam", "homework", "جامعة", "محاضرات", "مدرسة", "دراسة"]) {
+        Ic::Cap
+    } else if has(&["book", "manga", "novel", "epub", "كتب"]) {
+        Ic::Book
+    } else if has(&["code", "project", "repo", "src", "مشاريع"]) {
+        Ic::Code
+    } else if has(&["doc", "document", "paper", "scan", "invoice", "note", "مستندات", "وثائق", "ملاحظات"]) {
+        Ic::Doc
+    } else if has(&["backup", "archive", "install", "old", "أرشيف", "ارشيف"]) {
+        Ic::Pack
+    } else {
+        Ic::Folder
+    }
+}
+
 /// The colour and picture of a folder: chosen, or guessed from its name.
 pub fn folder(i: &Item) -> (Color32, Ic) {
     let icons = super::theme::FOLDER_ICONS;
     if let Some((c, p)) = i.look {
         return (COLOURS[c as usize % 8], icons[p as usize % icons.len()]);
     }
-    let n = i.name.to_lowercase();
-    let has = |l: &[&str]| l.iter().any(|w| n.contains(w));
-    let ic = if has(&["photo", "picture", "image", "camera", "dcim", "wallpaper", "screenshot"]) {
-        Ic::Photo
-    } else if has(&["film", "movie", "video", "footage", "anime", "series", "clip"]) {
-        Ic::Film
-    } else if has(&["music", "song", "audio", "podcast"]) {
-        Ic::Music
-    } else if has(&["game", "save", "minecraft", "emulat", "rom"]) {
-        Ic::Game
-    } else if has(&["lecture", "course", "school", "uni", "study", "class", "exam"]) {
-        Ic::Cap
-    } else if has(&["book", "manga", "novel", "epub"]) {
-        Ic::Book
-    } else if has(&["code", "project", "repo", "src"]) {
-        Ic::Code
-    } else if has(&["doc", "paper", "scan", "invoice", "note"]) {
-        Ic::Doc
-    } else if has(&["backup", "archive", "install", "old"]) {
-        Ic::Pack
-    } else {
-        Ic::Folder
-    };
+    let ic = guess(&i.name);
     let sum = i.name.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
     (COLOURS[(sum % 8) as usize], ic)
 }
@@ -203,6 +210,13 @@ pub fn folder(i: &Item) -> (Color32, Ic) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn folder_names_are_understood() {
+        let g = |n: &str| format!("{:?}", guess(n));
+        for (name, ic) in [("New from Dolphin", Ic::Folder), ("SNES roms", Ic::Game), ("Wallpapers", Ic::Photo), ("صور العائلة", Ic::Photo), ("الأفلام", Ic::Film), ("ألعاب", Ic::Game), ("University", Ic::Cap), ("Unicorns", Ic::Folder), ("Holiday 2024", Ic::Folder), ("my_docs", Ic::Doc), ("Community", Ic::Folder), ("game-saves", Ic::Game)] {
+            assert_eq!(g(name), format!("{ic:?}"), "{name}");
+        }
+    }
     #[test]
     fn numbers_read_well() {
         assert_eq!([size(0), size(1), size(999), size(84_000), size(5_100_000_000), size(212_000_000), size(999_999), size(1_100_000_000_000)], ["0 bytes", "1 byte", "999 bytes", "84 KB", "5.1 GB", "212 MB", "1.0 MB", "1.10 TB"]);

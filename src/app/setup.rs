@@ -102,6 +102,7 @@ pub struct Setup {
     known: Option<i64>,
     lost: bool,
     fresh: bool,
+    was_wrong: bool,
     /// Opening downloaded parts without a bot.
     unlocking: bool,
 }
@@ -176,7 +177,7 @@ impl Setup {
             listening: None,
             known: (set.channel != 0).then_some(set.channel),
             lost: false,
-            fresh: true,
+            fresh: true, was_wrong: false,
             unlocking: false,
         }
     }
@@ -544,6 +545,10 @@ impl Setup {
         });
         self.fresh = false;
         self.foot(ui, foot, &t, rt, post, home, go);
+        // Something was wrong: right back into the field.
+        let wrong = self.problem.is_some();
+        self.fresh |= wrong && !self.was_wrong;
+        self.was_wrong = wrong;
     }
 
     fn hello(&mut self, ui: &mut Ui, full: Rect, t: &Th) {
@@ -738,7 +743,7 @@ impl Setup {
                 let a = field(f.ui, &f.t, Rect::from_min_size(pos2(f.x, y + 19.0), vec2(narrow, 36.0)), id, &mut self.id, Field { hint: "12345678", ..Default::default() });
                 let b = field(f.ui, &f.t, Rect::from_min_size(pos2(f.x + narrow + 10.0, y + 19.0), vec2(f.w - narrow - 10.0, 36.0)), EId::unique("setup api hash"), &mut self.hash, Field { hint: "32 letters and digits", ..Default::default() });
                 if self.fresh {
-                    a.request_focus();
+                    if self.problem.is_some() && !self.id.trim().is_empty() { &b } else { &a }.request_focus();
                 }
                 f.y = y + 67.0;
                 if a.changed() || b.changed() {
@@ -927,6 +932,9 @@ impl Setup {
                 f.point(Ic::Warn, COLOURS[1], "Lose it, and the files are lost with this computer", "Nobody can reset it. Whoever has it can read your files, if they also get into the channel, so don't keep it in a Telegram chat.");
                 text(f.ui.painter(), pos2(f.x + 2.0, f.y + 8.0), Align2::LEFT_CENTER, "Once it's safe, type its last four letters", 12.5, W::M, f.t.sub, f.w);
                 let q = field(f.ui, &f.t, Rect::from_min_size(pos2(f.x, f.y + 19.0), vec2(130.0, 36.0)), EId::unique("setup kept"), &mut self.kept, Field { hint: "ABCD", ..Default::default() });
+                if self.fresh && self.problem.is_some() {
+                    q.request_focus();
+                }
                 f.y += 67.0;
                 if q.changed() {
                     self.problem = None;

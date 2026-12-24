@@ -432,6 +432,18 @@ impl Tg {
         self.call(&self.main, None, req, Duration::from_secs(30), patience).await
     }
 
+    /// Opens the connections for files before the first one is asked for: far
+    /// from Telegram that alone takes seconds.
+    pub fn warm_up(self: &Arc<Self>) {
+        for n in 0..self.movers.len() {
+            let t = self.clone();
+            tokio::spawn(async move {
+                let d = Duration::from_secs(20);
+                let _ = t.call(&t.movers[n], None, &f::help::GetConfig {}, d, Patience::For(d)).await;
+            });
+        }
+    }
+
     fn mover(&self) -> &Link {
         &self.movers[self.next.fetch_add(1, Relaxed) as usize % self.movers.len()]
     }
