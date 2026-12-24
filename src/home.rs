@@ -89,21 +89,21 @@ pub enum Back {
 #[serde(default)]
 pub struct Shared {
     pub changed: i64,
-    light: bool,
-    night: Theme,
-    day: Theme,
-    accent: u8,
-    back: Back,
-    back_dim: u8,
-    back_blur: bool,
-    look: Look,
-    view: View,
-    about: bool,
-    up: u64,
-    down: u64,
-    trash_days: u32,
-    small: bool,
-    lock_after: u32,
+    pub light: bool,
+    pub night: Theme,
+    pub day: Theme,
+    pub accent: u8,
+    pub back: Back,
+    pub back_dim: u8,
+    pub back_blur: bool,
+    pub look: Look,
+    pub view: View,
+    pub about: bool,
+    pub up: u64,
+    pub down: u64,
+    pub trash_days: u32,
+    pub small: bool,
+    pub lock_after: u32,
     /// The spare channel and its name, 0 for none.
     pub spare: (i64, String),
 }
@@ -335,7 +335,9 @@ impl Home {
         std::fs::create_dir_all(&self.data)?;
         #[cfg(any(test, debug_assertions))]
         if let Some(d) = std::env::var_os("TELESHELF_PRETEND") {
-            let f = crate::fake::Fake::new(d.into());
+            // The pretend spare channel, once it took the place of the main one.
+            let d = std::path::PathBuf::from(d);
+            let f = crate::fake::Fake::new(if set.channel == 777 { d.join("spare") } else { d });
             let speed = std::env::var("TELESHELF_PRETEND_SPEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
             f.speed.store(speed, std::sync::atomic::Ordering::Relaxed);
             return Ok((Engine::open(&self.data, &sec.recovery(), Remote::Fake(f), 1, set.limits.clone(), PART_BLOCKS)?, None));
@@ -488,5 +490,35 @@ mod menu_tests {
         assert!(s.contains("Exec=\"/opt/my apps/teleshelf\" --backup %F") && s.contains("MimeType=inode/directory;\n"), "{s}");
         super::write_menu(d.path(), "/opt/my apps/teleshelf".as_ref(), false);
         assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn older_settings_keep_their_colours() {
+        let s: Settings = serde_json::from_str(r#"{"channel":5,"light":true,"look":"Cloud","limits":{"cache":7}}"#).unwrap();
+        assert_eq!((s.theme(), s.back, s.changed, s.limits.cache, s.limits.small), (Theme::Day, Back::Pattern, 0, 7, true));
+    }
+
+    #[test]
+    fn settings_go_along_with_the_account() {
+        let mut a = Settings { changed: 9, back: Back::Picture, back_dim: 50, accent: 3, look: Look::Cloud, lock_after: 5, ..Default::default() };
+        a.set_theme(Theme::Sepia);
+        a.limits.trash_days = 7;
+        let there: Shared = serde_json::from_str(&serde_json::to_string(&a.shared((4, "Spare".into()))).unwrap()).unwrap();
+        let mut b = Settings { channel: 8, folder_on: false, ..Default::default() };
+        b.limits.cache = 123;
+        b.take(&there);
+        assert_eq!(b.shared((4, "Spare".into())), there);
+        assert_eq!((b.theme(), b.look, b.limits.trash_days, b.lock_after), (Theme::Sepia, Look::Cloud, 7, 5));
+        // What belongs to one computer stays its own.
+        assert_eq!((b.channel, b.limits.cache, b.folder_on), (8, 123, false));
+        // Nonsense from elsewhere can't mix up day and night.
+        let odd: Shared = serde_json::from_str(r#"{"night":"Paper","day":"Mocha","back_dim":255}"#).unwrap();
+        b.take(&odd);
+        assert_eq!((b.night, b.day, b.back_dim), (Theme::Night, Theme::Day, 80));
     }
 }

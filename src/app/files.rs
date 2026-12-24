@@ -1066,7 +1066,7 @@ impl Files {
         let q = ui.interact(r, EId::unique("transfers"), Sense::click());
         let on = self.page == Page::Transfers;
         let p = ui.painter();
-        p.rect_filled(r, 0.0, if on || q.hovered() { mix(t.strip, t.accent, 0.10) } else { mix(t.side, t.rail, 0.35) });
+        p.rect_filled(r, 0.0, if on || q.hovered() { mix(t.strip, t.accent, 0.10) } else if t.dark { mix(t.side, t.rail, 0.35) } else { t.soft });
         let y = r.top() + if share.is_some() { 17.0 } else { 18.0 };
         let tl = text(p, pos2(r.right() - 14.0, y), Align2::RIGHT_CENTER, &tail, 12.5, W::N, t.sub, r.width() * 0.6).left();
         text(p, pos2(r.left() + 14.0, y), Align2::LEFT_CENTER, &head, 13.0, W::N, if bad { t.warn } else { t.ink }, tl - r.left() - 24.0);
@@ -1602,7 +1602,7 @@ impl Files {
                     What::Day(s) => {
                         let g = line(ui.painter(), s, 12.5, W::M, t.ink, 300.0);
                         let b = Rect::from_center_size(pos2(r.center().x, y + 12.0), vec2(g.size().x + 20.0, 24.0));
-                        ui.painter().rect_filled(b, 12.0, if t.dark { t.sel.gamma_multiply(0.55) } else { Color32::from_rgba_unmultiplied(0x4a, 0x78, 0x8c, 130) });
+                        ui.painter().rect_filled(b, 12.0, if t.dark { t.sel.gamma_multiply(0.55) } else { mix(t.accent, t.sub, 0.7).gamma_multiply(0.75) });
                         text(ui.painter(), b.center(), Align2::CENTER_CENTER, s, 12.5, W::M, Color32::WHITE, 300.0);
                     }
                     What::File(i) => self.file_bubble(ui, &t, at(w), &rows[*i], marks[&rows[*i].id], last),

@@ -209,7 +209,7 @@ fn ticks_told(f: &mut Flow) {
 pub fn risks(f: &mut Flow) {
     let c = COLOURS[1];
     f.point(Ic::Warn, c, "Telegram may put an end to it", "Teleshelf isn't made or approved by Telegram, and Telegram's rules for bots don't allow using them as cloud storage. It could remove the bot or the channel, or limit your account, without a warning. If only the bot goes, you make a new one and carry on. **If the channel goes, the files in it are gone.**");
-    f.point(Ic::Copy, c, "Keep another copy of what you can't lose", "Think of the shelf as extra room. It shouldn't be the only place for your photos or your work.");
+    f.point(Ic::Copy, c, "Keep another copy of what you can't lose", "Think of the shelf as extra room. It shouldn't be the only place for your photos or your work. A **spare channel** (in the settings) keeps a second copy at Telegram, for when only the channel is lost. It doesn't help if Telegram closes your account.");
     f.point(Ic::Key, c, "The recovery key is the only way in", "The setup makes it and shows it to you. Without it nobody can open the files on another computer, or after this one breaks. Not you, not us, not Telegram.");
     f.point(Ic::Chat, c, "Leave the channel's messages alone", "Each message Teleshelf posts is a piece of your files. If you delete one in Telegram, that file is broken. Your own messages in between do no harm.");
     f.point(Ic::Up, COLOURS[4], "Large collections take time", "Files go up as fast as your line and Telegram allow. On a line of 10 Mbit/s, 100 GB take about a day. It carries on by itself after a break, but the computer has to be on.");
@@ -230,6 +230,8 @@ pub fn daily(f: &mut Flow) {
     f.point(Ic::Copy, COLOURS[4], "Backing up a folder", "Right-click a folder in Dolphin and choose **Back up this folder**, or add it under **Backups** in the settings. What's new or changed in it goes up by itself while Teleshelf runs. Deleting a file on the computer doesn't delete it from the shelf.");
     f.point(Ic::Screen, COLOURS[3], "Without a connection", "Right-click a file or folder and choose **Keep on this PC** to always have it here. **Free up space here** does the opposite: it stays in the channel only.");
     f.point(Ic::Trash, COLOURS[1], "Deleting", "Deleted files wait in the trash, where you can put them back. After 30 days they leave the channel too. You can change that in the settings.");
+    f.point(Ic::Photo, COLOURS[2], "Photos and videos", "They're all together under **Photos** and **Videos**, with favourites and albums, and the calendar at the top goes to a month. Videos play right here. For large ones a small 720p version is made, which starts at once on any line; **Original** switches to the full one.");
+    f.point(Ic::Pack, COLOURS[3], "Making room", "Under **Storage** in the settings, Teleshelf checks which files in a folder of this PC are safe on the shelf and could be deleted here, and finds files that are on the shelf more than once.");
     f.point(Ic::Lock, COLOURS[2], "A passcode", "Set one in the settings if others use this computer. Teleshelf asks for it when it starts and after a while without use, and **Ctrl+L** locks it at once. Forgot it? Your account or the recovery key gets you back in.");
     f.point(Ic::Dots, COLOURS[5], "Closing the window", "Teleshelf keeps running, with an icon in the panel, so that uploads finish and the folder stays there. Quit it from the icon's menu or with **Ctrl+Q**.");
     ticks_told(f);
@@ -248,8 +250,8 @@ pub fn elsewhere(f: &mut Flow) {
     f.gap(6.0);
     f.small_title("If something goes wrong");
     f.ask("The bot was banned or deleted", "Make a new one with BotFather, add it to the channel as an admin, then remove the shelf from this PC in the settings and bring it back with the new bot's token. Nothing in the channel is lost.");
-    f.ask("The channel was deleted or banned", "The files in it are gone. What's still on this computer stays here: save copies of it.");
-    f.ask("I lost the recovery key", "As long as Teleshelf works on this computer, you can see it again under Settings, Your shelf. If it doesn't, the files can't be opened any more.");
+    f.ask("The channel was deleted or banned", "If you have a **spare channel**, open it in the settings and choose **Go on with the spare channel**. Without one, the files are gone, except for what's still on this computer: save copies of it.");
+    f.ask("I lost the recovery key", "As long as Teleshelf works on this computer, you can see it again under Settings, Account. If it doesn't, the files can't be opened any more.");
     f.ask("I forgot the passcode", "On the page that asks for it, log in again or enter the recovery key. That takes the passcode off, and you can set a new one.");
     f.ask("Somebody saw my bot token", "Send **/revoke** to BotFather to replace it. Your files stay locked either way, but with the token someone could delete them.");
 }

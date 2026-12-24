@@ -9,14 +9,14 @@ Your files, encrypted, in a private Telegram channel of your own. You see them i
 
 ## Please know this first
 
-Teleshelf isn't made or approved by Telegram, and **Telegram's rules for bots don't allow using them as cloud storage**. It could remove your bot or channel, or limit your account, without a warning. If the bot goes, you make a new one and carry on. If the channel goes, its files are gone. **Always keep another copy of what you can't lose.**
+Teleshelf isn't made or approved by Telegram, and **Telegram's rules for bots don't allow using them as cloud storage**. It could remove your bot or channel, or limit your account, without a warning. If the bot goes, you make a new one and carry on. If the channel goes, its files are gone. A spare channel (below) helps against that, but not if Telegram closes your account. **Always keep another copy of what you can't lose.**
 
 The **recovery key** you get during setup is the only way to open your files on another computer. Nobody can replace it.
 
 ## Install (Linux)
 
 1. Unpack the archive and run `./install.sh` in it. It installs for your user only and needs no root.
-2. For the folder you need the package `fuse3`, for previews of videos `ffmpeg`. Most systems have both.
+2. For the folder you need the package `fuse3`, for previews and small versions of videos `ffmpeg`, and to play videos inside Teleshelf `mpv` (its library, libmpv). Without mpv, videos open in another program.
 3. Start **Teleshelf** from the menu.
 
 `./install.sh --remove` takes it off again. Without a finished program in the folder, the script builds one, which needs Rust.
@@ -42,7 +42,13 @@ It takes about ten minutes. Each entry is checked at once.
 - **Deleted files** wait in the trash for 30 days.
 - **Back up a folder:** right-click it in Dolphin and choose *Back up this folder with Teleshelf*, or add it under *Backups* in the settings. New and changed files in it go up by themselves while Teleshelf runs. Deleting a file on the computer doesn't delete it from the shelf. Links and unfinished downloads are left out.
 - The folder and the right-click menu can be switched off, in the setup and in the settings.
-- **Two looks:** *Chat* (like Telegram) or *Cloud* (a tree of folders and cards). Choose under *Look* in the settings.
+- **Looks:** under *Appearance* in the settings: two layouts, *Chat* (like Telegram) or *Cloud* (a tree of folders and cards), six themes, accent colours, and a background of your own.
+- **Photos and videos** have favourites and albums, and the calendar at the top goes to a month.
+- **Videos play in the window.** For large ones a 720p version is made and kept next to the original, encrypted too. It plays first when the original isn't on this computer; *Original* switches over.
+- **Make room on this computer:** *Storage*, *Free up space on this PC* compares a folder with the shelf byte for byte (by checksums, loading only about 20 MB) and lists what could be deleted here. It only moves files to the trash if you say so.
+- **Duplicates:** *Storage*, *Find duplicates*.
+- **Spare channel:** a second private channel to which Telegram copies everything. If the main one is lost, *Go on with the spare channel* makes it your shelf.
+- With an account, how Teleshelf looks and works goes along to your other devices.
 - **Passcode:** set one in the settings if others use this computer. It's asked for when Teleshelf starts and after a while without use; **Ctrl+L** locks at once. While locked, the folder is closed too. Forgotten? Log in to your account again or enter the recovery key, which takes it off.
 - Closing the window leaves Teleshelf running in the panel. **Ctrl+Q** quits.
 

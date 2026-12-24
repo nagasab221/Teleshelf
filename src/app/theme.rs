@@ -278,7 +278,7 @@ pub const COLOURS: [Color32; 8] = [c(0x3f8fd2), c(0xd9605c), c(0x46a35e), c(0x8a
 impl Th {
     /// Behind settings and the setup, where no chat is.
     pub fn page(&self) -> Color32 {
-        if self.dark { self.chat } else { mix(self.bg, self.ink, 0.055) }
+        if self.dark { self.chat } else { mix(self.bg, self.ink, 0.04) }
     }
     /// A card in the cloud look, and the line around it.
     pub fn card(&self) -> Color32 {
@@ -855,6 +855,7 @@ mod tests {
 
     #[test]
     fn words_can_be_read_in_every_theme() {
+        let mut bad = vec![];
         for (theme, name) in crate::home::Theme::ALL {
             for accent in 0..=super::ACCENTS.len() as u8 {
                 let t = super::colours(theme, accent);
@@ -874,10 +875,13 @@ mod tests {
                     ("danger", t.danger, t.bg, 4.5),
                     ("warnings", t.warn, t.bg, 4.5),
                 ] {
-                    assert!(contrast(a, b) >= least, "{name} with accent {accent}: {what} has {:.2}", contrast(a, b));
+                    if contrast(a, b) < least {
+                        bad.push(format!("{name} with accent {accent}: {what} has {:.2}, not {least}", contrast(a, b)));
+                    }
                 }
             }
         }
+        assert!(bad.is_empty(), "{bad:#?}");
     }
 
     #[test]
