@@ -5,6 +5,7 @@ mod backup;
 mod check;
 mod down;
 mod list;
+mod origin;
 mod own;
 mod spare;
 #[cfg(test)]
@@ -250,6 +251,8 @@ pub struct Engine {
     fast: Semaphore,
     slow: Semaphore,
     asking: Mutex<HashMap<(Id, u64), Arc<tokio::sync::Mutex<()>>>>,
+    /// What has its original on this computer, as far as we know.
+    near: Mutex<std::collections::HashSet<Id>>,
     up_rate: Throttle,
     down_rate: Throttle,
     pub up: Meter,
@@ -362,6 +365,7 @@ impl Engine {
             fast: Semaphore::new(12),
             slow: Semaphore::new(10),
             asking: Default::default(),
+            near: Default::default(),
             up_rate: Default::default(),
             down_rate: Default::default(),
             up: Default::default(),
@@ -407,6 +411,20 @@ impl Engine {
         {
             let e = e.clone();
             tasks.push(self.rt.spawn(async move { e.run_small().await }).abort_handle());
+        }
+        {
+            let e = e.clone();
+            tasks.push(
+                self.rt
+                    .spawn(async move {
+                        let mut ready = e.ready.subscribe();
+                        if ready.wait_for(|r| *r).await.is_ok() {
+                            let e = e.clone();
+                            let _ = tokio::task::spawn_blocking(move || e.find_origins()).await;
+                        }
+                    })
+                    .abort_handle(),
+            );
         }
         {
             let e = e.clone();

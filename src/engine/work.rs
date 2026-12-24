@@ -91,11 +91,13 @@ impl Engine {
             };
             Some(match source {
                 Some(p) => p,
+                None if let Some(p) = self.origin(&c) => p,
                 None => {
                     let mut at = 0;
                     while at < c.size {
                         let step = 8 * crate::crypto::BLOCK_PLAIN;
-                        self.read(id, at, step, patience).await?;
+                        // Into the cache, as it's copied from there.
+                        self.read_cached(&c, at, step, patience).await?;
                         at += step as u64;
                     }
                     self.cache.path(c.sid)

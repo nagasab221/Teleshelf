@@ -1,0 +1,49 @@
+#!/bin/bash
+# Makes a new version and puts it online, where every Teleshelf finds it.
+#   packaging/publish.sh         make it, sign it, put it online
+#   packaging/publish.sh --try   only make and sign it, in updates/public
+# Before: raise the version in Cargo.toml, and say what's new in updates/news.txt.
+# The key is only on this computer. Without it no installed Teleshelf takes an
+# update any more, so keep a copy of it.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+key="${TELESHELF_UPDATE_KEY:-$HOME/.config/teleshelf-dev/update-key.pem}"
+v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+grep -qx "$v" updates/news.txt || { echo "updates/news.txt says nothing about $v."; exit 1; }
+try=; [ "${1:-}" = "--try" ] && try=1
+[ -n "$try" ] || [ -z "$(git status --porcelain)" ] || { echo "Something isn't committed yet."; exit 1; }
+
+sh packaging/release.sh
+kind="linux-$(uname -m)"
+file="teleshelf-$v-$kind.tar.gz"
+# Nothing about this computer or its owner goes along.
+if tar -xzOf "target/$file" | grep -aqF -e "$HOME" -e "$(git config user.email || echo none@none)"; then
+    echo "There's something personal in the program. It stays here."; exit 1
+fi
+rm -rf updates/public; mkdir -p updates/public
+cp "target/$file" updates/public/
+printf '/latest\n  Cache-Control: no-cache\n  Content-Type: text/plain\n' > updates/public/_headers
+
+python3 - "$v" "$kind" "$file" > updates/public/latest.json <<'P'
+import hashlib, json, os, sys
+v, kind, file = sys.argv[1:]
+b = open("updates/public/" + file, "rb").read()
+notes, on = [], False
+for l in open("updates/news.txt"):
+    l = l.strip()
+    if l.startswith("- "):
+        if on: notes.append(l[2:])
+    elif l:
+        on = l == v
+print(json.dumps({"version": v, "notes": notes, "files": {kind: {"name": file, "size": len(b), "sha256": hashlib.sha256(b).hexdigest()}}}, ensure_ascii=False))
+P
+cd updates/public
+openssl pkeyutl -sign -rawin -inkey "$key" -in latest.json -out sig
+# The key has to be the one the program knows.
+openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | xxd -p -c 64 | grep -qF "$(sed -n 's/^const KEY: &str = "\(.*\)";/\1/p' ../../src/update.rs)" || { echo "That's not the key Teleshelf knows."; exit 1; }
+{ base64 -w0 sig; echo; cat latest.json; } > latest
+rm sig latest.json
+cd ..
+[ -z "$try" ] || { echo "Ready in updates/public. Nothing was put online."; exit 0; }
+../server/node_modules/.bin/wrangler deploy
+echo "Version $v is online."

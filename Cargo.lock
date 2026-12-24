@@ -3721,10 +3721,11 @@ dependencies = [
 
 [[package]]
 name = "teleshelf"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "argon2",
+ "aws-lc-rs",
  "base64 0.22.1",
  "blake3",
  "chacha20poly1305",

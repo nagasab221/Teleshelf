@@ -381,6 +381,17 @@ impl Files {
         self.dragging = None;
         self.sel.clear();
     }
+    /// Something's open that shouldn't be closed under one's hands.
+    pub fn busy(&self) -> bool {
+        self.viewer.is_some() || self.dialog.is_some() || self.dragging.is_some()
+    }
+    fn update_card(&mut self, app: &mut App, ui: &mut Ui, r: Rect) -> f32 {
+        let (y, news) = app.draw_update(ui, r);
+        if news {
+            self.dialog = Some(Dialog::News);
+        }
+        y
+    }
     /// A film is running.
     pub fn playing(&self) -> bool {
         self.viewer.as_ref().is_some_and(Viewer::playing)
@@ -887,6 +898,8 @@ impl Files {
         }
         egui::Area::new(EId::unique("drawer")).order(egui::Order::Foreground).fixed_pos(full.min).show(ui.ctx(), |ui| {
             ui.set_clip_rect(full);
+            // It's as large as the window, or the wheel goes to what's behind.
+            ui.expand_to_include_rect(full);
             let behind = ui.interact(full, EId::unique("drawer behind"), Sense::click());
             ui.painter().rect_filled(full, 0.0, Color32::from_black_alpha((95.0 * open) as u8));
             const WIDE: f32 = 272.0;
@@ -966,6 +979,7 @@ impl Files {
         self.search_field(ui, &t, f, if r.width() > 260.0 { "Search files and folders" } else { "Search" });
 
         let foot = self.strip(app, e, ui, r);
+        let foot = self.update_card(app, ui, r.with_max_y(foot));
         let list = Rect::from_min_max(pos2(r.left(), f.bottom() + 8.0), pos2(r.right(), foot));
         let sums = self.sums.lock().clone();
         let mut all: Vec<(Item, Sum)> = e.look(|ix| ix.children(Id::ROOT).filter(|i| i.is_dir() && !hidden(i)).cloned().collect::<Vec<_>>()).into_iter().map(|i| (sums.of.get(&i.id).cloned().unwrap_or_default(), i)).map(|(s, i)| (i, s)).collect();

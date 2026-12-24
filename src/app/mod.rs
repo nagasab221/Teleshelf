@@ -14,6 +14,7 @@ mod lock;
 mod looks;
 mod pictures;
 mod prefs;
+mod renew;
 #[cfg(debug_assertions)]
 mod script;
 mod setup;
@@ -84,6 +85,10 @@ pub enum Msg {
     Spare(Result<crate::tg::Channel, String>),
     /// What's safe to delete in a folder here.
     Safe(Result<crate::engine::Checked, String>),
+    /// The newest version, if it isn't this one.
+    Newest(Result<Option<crate::update::New>, String>),
+    /// It was put in place, or not.
+    Renewed(Result<(), String>),
 }
 
 /// A shelf, freshly opened.
@@ -167,6 +172,7 @@ pub struct App {
     /// and when changes to them are to be sent there.
     shared: Option<crate::home::Shared>,
     share_at: Option<Instant>,
+    renew: renew::Renew,
     /// A setting is being changed, with the button still held.
     unsaved: bool,
     #[cfg(target_os = "linux")]
@@ -212,6 +218,7 @@ pub fn run(home: Home, rt: &tokio::runtime::Runtime, door: Door, wish: Wish, hid
         to_back_up: vec![],
         shared: None,
         share_at: None,
+        renew: Default::default(),
         unsaved: false,
         #[cfg(target_os = "linux")]
         dnd: None,
@@ -219,6 +226,13 @@ pub fn run(home: Home, rt: &tokio::runtime::Runtime, door: Door, wish: Wish, hid
         #[cfg(debug_assertions)]
         script: script::Script::load(),
     };
+    if app.set.version != crate::update::VERSION {
+        let old = std::mem::replace(&mut app.set.version, crate::update::VERSION.into());
+        let _ = app.home.save(&app.set);
+        if !old.is_empty() {
+            app.say(format!("Teleshelf is now version {}", crate::update::VERSION));
+        }
+    }
     app.open_shelf();
     match wish {
         Wish::Add(l) => app.waiting = l,
@@ -422,9 +436,13 @@ impl App {
             if matches!(self.screen, Screen::Stuck(_) | Screen::Setup(_)) {
                 return true;
             }
+            if self.renew.restart {
+                return false;
+            }
             self.lock_if_unused();
             self.update_tray();
             self.share();
+            self.renew();
         }
     }
 
@@ -852,6 +870,8 @@ impl App {
                 }
             }
             Msg::Say(s) => self.say(s),
+            Msg::Newest(r) => self.newest(r),
+            Msg::Renewed(r) => self.renewed(r),
             Msg::Shared(s) => self.take_shared(s),
             Msg::Moved(set, s) => {
                 self.set = set;
@@ -998,6 +1018,7 @@ impl App {
         }
         self.update_tray();
         self.share();
+        self.renew();
         if let Some(g) = &mut self.gfx {
             g.rest(&ctx);
         }

@@ -1,6 +1,6 @@
 [package]
 name = "teleshelf"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Teleshelf: encrypted files in your own private Telegram channel, as an app and a folder"
 publish = false
@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 base64 = "0.22"
 blake3 = "1.8"

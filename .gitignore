@@ -1,3 +1,5 @@
 /target
 *.session
 *.env
+/updates/public
+/updates/.wrangler

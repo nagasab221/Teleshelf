@@ -24,6 +24,8 @@ pub enum Dialog {
     Account(AccountForm),
     Passcode(super::lock::Form),
     Guide { page: usize },
+    /// What's new in the version that's out.
+    News,
     /// Something that's better asked about first.
     Sure(Sure),
     /// Cutting out the person's own picture.
@@ -160,10 +162,13 @@ impl Dialog {
             Dialog::Passcode(p) => vec2(480.0, p.tall),
             Dialog::Sure(s) => vec2(430.0, if let Sure::ToSpare(..) = s { 214.0 } else { 178.0 }),
             Dialog::Face(_) => vec2(340.0, 400.0),
-            Dialog::Guide { .. } => vec2((full.width() - 60.0).min(640.0), (full.height() - 60.0).min(640.0)),
+            Dialog::Guide { .. } => vec2((full.width() - 60.0).min(680.0), (full.height() - 48.0).min(780.0)),
+            Dialog::News => vec2(430.0, app.new_version().map_or(150.0, |n| 112.0 + super::renew::notes(ui, &t, full.min, n, 390.0, false)).min(full.height() - 60.0)),
         };
         let mut stay = true;
         egui::Area::new(EId::unique("dialog")).order(egui::Order::Foreground).fixed_pos(full.min).show(ui.ctx(), |ui| {
+            // It's as large as the window, or the wheel goes to what's behind.
+            ui.expand_to_include_rect(full);
             let behind = ui.interact(full, EId::unique("dialog behind"), Sense::click());
             ui.painter().rect_filled(full, 0.0, Color32::from_black_alpha(if t.dark { 70 } else { 60 }));
             let r = Rect::from_center_size(full.center(), size);
@@ -408,6 +413,17 @@ impl Dialog {
                 }
                 !(done || enter)
             }
+            Dialog::News => {
+                let Some(n) = app.new_version().cloned() else { return false };
+                title(ui, &format!("What's new in {}", n.version));
+                super::renew::notes(ui, &t, c.min + vec2(0.0, 32.0), &n, c.width(), true);
+                let (go, stop) = buttons(ui, "Update", Kind::Main, true);
+                if go || enter {
+                    app.get_update();
+                    return false;
+                }
+                !stop
+            }
             Dialog::Guide { page } => {
                 let mut x = c.left() - 6.0;
                 for (n, (name, _)) in super::guide::PAGES.iter().enumerate() {
@@ -429,13 +445,22 @@ impl Dialog {
                 let area = Rect::from_min_max(pos2(r.left() + 1.0, r.top() + 55.0), r.max - vec2(1.0, 8.0));
                 let mut u = ui.new_child(egui::UiBuilder::new().max_rect(area));
                 u.set_clip_rect(area);
-                egui::ScrollArea::vertical().id_salt(("guide", *page)).auto_shrink(false).show(&mut u, |ui| {
+                let o = egui::ScrollArea::vertical().id_salt(("guide", *page)).auto_shrink(false).show(&mut u, |ui| {
                     let top = ui.min_rect().min;
-                    let mut f = super::guide::Flow { x: c.left(), w: c.width(), y: top.y + 18.0, t: Th { side: t.page(), line: t.page(), ..t }, ui };
+                    let mut f = super::guide::Flow { cloud: app.set.look == crate::home::Look::Cloud, folder: app.set.folder_on, x: c.left(), w: c.width() - 6.0, y: top.y + 18.0, t: Th { side: t.page(), line: t.page(), ..t }, ui };
                     super::guide::PAGES[*page].1(&mut f);
                     let end = f.y + 8.0;
                     ui.allocate_rect(Rect::from_min_max(top, pos2(top.x + 10.0, end)), Sense::hover());
                 });
+                // It goes on below: the last lines fade, instead of being cut.
+                let rest = o.content_size.y - area.height() - o.state.clamped_offset().y;
+                if rest > 1.0 {
+                    let back = if t.dark { t.side } else { t.bg };
+                    let k = (rest / 40.0).min(1.0);
+                    fade(ui.painter(), Rect::from_min_max(pos2(area.left(), area.bottom() - 56.0), area.max - vec2(12.0, 0.0)), back.gamma_multiply(0.0), back.gamma_multiply(k));
+                    let b = Rect::from_center_size(pos2(area.center().x, area.bottom() - 16.0), vec2(30.0, 30.0));
+                    icon(ui.painter(), Ic::Chevron, b.center(), 15.0, t.link.gamma_multiply(k));
+                }
                 !shut
             }
             Dialog::Account(a) => {

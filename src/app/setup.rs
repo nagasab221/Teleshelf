@@ -713,7 +713,7 @@ impl Setup {
         egui::ScrollArea::vertical().id_salt(("setup", self.page as u8)).auto_shrink(false).show(&mut c, |ui| {
             let w = (body.width() - 56.0).min(620.0);
             let top = ui.min_rect().min;
-            let mut f = Flow { x: (top.x + ((body.width() - w) / 2.0).min(64.0)).round(), y: top.y + 30.0, w, t, ui };
+            let mut f = Flow { cloud: self.look == crate::home::Look::Cloud, folder: self.folder_on, x: (top.x + ((body.width() - w) / 2.0).min(64.0)).round(), y: top.y + 30.0, w, t, ui };
             go = self.page(&mut f, rt, post);
             let end = f.y + 20.0;
             ui.allocate_rect(Rect::from_min_max(top, pos2(top.x + 10.0, end)), Sense::hover());

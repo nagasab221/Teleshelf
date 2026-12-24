@@ -272,6 +272,14 @@ impl Engine {
                     c.parts.clear();
                     let content = c.clone();
                     st.set_here(id, |h| h.pending = Some(Pending { content, source: Source::Cache, going: None, queued: now(), paused: false, failed: None, from: 0 }));
+                } else if !there
+                    && !going.contains(&id)
+                    && let Some((path, stamp)) = st.good_origin(&c)
+                {
+                    // Or where it was added from.
+                    c.parts.clear();
+                    let content = c.clone();
+                    st.set_here(id, |h| h.pending = Some(Pending { content, source: Source::File { path, stamp }, going: None, queued: now(), paused: false, failed: None, from: 0 }));
                 } else if !there && !going.contains(&id) {
                     lost += 1;
                 }

@@ -125,7 +125,14 @@ impl Engine {
                 return Ok(());
             }
             let _p = lane.acquire().await.expect("never closed");
-            let b = self.fetch_in(c, block, patience, step, told).await?;
+            let near = || {
+                let mut b = vec![0; c.block_len(block)];
+                File::open(self.origin(c)?).and_then(|f| f.read_exact_at(&mut b, block * BLOCK_PLAIN as u64)).ok().map(|_| b)
+            };
+            let b = match near() {
+                Some(b) => b,
+                None => self.fetch_in(c, block, patience, step, told).await?,
+            };
             blob.put(block, &b).map_err(|e| ReadError::Disk(super::up::plain(&e)))
         }
         .await;
@@ -157,13 +164,31 @@ impl Engine {
             File::open(path).and_then(|f| f.read_exact_at(&mut buf, at)).map_err(|e| ReadError::Disk(super::up::plain(&e)))?;
             return Ok(buf);
         }
+        let (first, last) = (at / BLOCK_PLAIN as u64, (at + len as u64 - 1) / BLOCK_PLAIN as u64);
+        // The original, unless it's in the cache anyway.
+        if !self.cache.peek(c.sid, c.size).is_some_and(|x| (first..=last).all(|b| x.has(b)))
+            && let Some(p) = self.origin(&c)
+            && File::open(p).and_then(|f| f.read_exact_at(&mut buf, at)).is_ok()
+        {
+            return Ok(buf);
+        }
+        self.read_cached(&c, at, len, patience).await
+    }
+
+    /// The same through the cache, which has it afterwards.
+    pub(super) async fn read_cached(&self, c: &Content, at: u64, len: usize, patience: Duration) -> Result<Vec<u8>, ReadError> {
+        let len = (c.size.saturating_sub(at)).min(len as u64) as usize;
+        if len == 0 {
+            return Ok(vec![]);
+        }
+        let mut buf = vec![0; len];
         let blob = self.cache.get(c.sid, c.size).map_err(|e| ReadError::Disk(super::up::plain(&e)))?;
         let (first, last) = (at / BLOCK_PLAIN as u64, (at + len as u64 - 1) / BLOCK_PLAIN as u64);
         blob.at.store(last, Relaxed);
         let mut wanted = vec![];
         for b in first..=last {
             if !blob.has(b) {
-                wanted.push(self.need(&c, &blob, b, &self.fast, Patience::For(patience)));
+                wanted.push(self.need(c, &blob, b, &self.fast, Patience::For(patience)));
             }
         }
         for r in join_all(wanted).await {
@@ -183,6 +208,9 @@ impl Engine {
             let Some(c) = st.index.get(id).and_then(|i| i.content.clone()) else { return };
             c
         };
+        if self.is_near(c.sid) {
+            return;
+        }
         let Ok(blob) = self.cache.get(c.sid, c.size) else { return };
         for b in block..(block + count).min(c.block_count()) {
             if blob.has(b) || self.asking.lock().get(&(c.sid, b)).is_some_and(|t| Arc::strong_count(t) > 1) {
@@ -203,6 +231,9 @@ impl Engine {
     /// after the last place that was read. Stops when it's dropped.
     pub async fn fill(self: Arc<Self>, id: Id) {
         let Some(c) = self.content(id).filter(Content::is_up) else { return };
+        if self.origin(&c).is_some() {
+            return;
+        }
         let Ok(blob) = self.cache.get(c.sid, c.size) else { return };
         let all = c.block_count();
         let mut going: JoinSet<(u64, bool)> = JoinSet::new();
@@ -235,6 +266,9 @@ impl Engine {
             return Ok(());
         }
         let c = self.content(id).ok_or(ReadError::Lost("it's gone".into()))?;
+        if self.origin(&c).is_some() {
+            return Ok(());
+        }
         let blob = self.cache.get(c.sid, c.size).map_err(|e| ReadError::Disk(super::up::plain(&e)))?;
         let (c, blob, told) = (&c, &*blob, &told);
         let (step, wide) = if c.size <= 32 << 20 { (128 << 10, 2) } else { (256 << 10, 4) };
@@ -247,7 +281,11 @@ impl Engine {
     pub fn here(&self, id: Id) -> (u64, u64) {
         let Some(c) = self.content(id) else { return (0, 0) };
         let going = self.st.lock().here.get(&id).is_some_and(|h| h.pending.is_some());
-        (if going { c.size } else { self.cache.peek(c.sid, c.size).map_or(0, |b| b.held()) }, c.size)
+        (if going || self.is_near(c.sid) { c.size } else { self.cached(id) }, c.size)
+    }
+    /// How many of its bytes are in the cache.
+    pub fn cached(&self, id: Id) -> u64 {
+        self.content(id).and_then(|c| self.cache.peek(c.sid, c.size)).map_or(0, |b| b.held())
     }
 
     /// The preview picture of a file, if it has one and it can be had.
@@ -451,6 +489,18 @@ impl Engine {
                 Some(p) => Some(self.source_path(p)),
                 None => self.cache.peek(c.sid, c.size).filter(|b| b.is_whole()).map(|b| b.path().to_path_buf()),
             }
+        };
+        let local = match local {
+            Some(l) => Some(l),
+            None => match self.origin(c) {
+                // Copies are kept for long, so it's looked at closely.
+                Some(p) => {
+                    let (from, c) = (p.clone(), c.clone());
+                    let same = tokio::task::spawn_blocking(move || check(&from, &c)).await.expect("checking doesn't panic");
+                    same.is_ok_and(|s| s).then_some(p)
+                }
+                None => None,
+            },
         };
         if let Some(from) = local {
             let (p, from) = (part.clone(), from);

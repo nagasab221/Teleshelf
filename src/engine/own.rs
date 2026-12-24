@@ -144,7 +144,7 @@ impl Engine {
         let from = match (&blob, &w.path) {
             (Some(b), _) => b.path().to_path_buf(),
             (None, Some(p)) if std::fs::metadata(p).is_ok_and(|m| m.len() == c.size) => p.clone(),
-            _ => return None,
+            _ => self.origin(&c)?,
         };
         let to = self.dir.join("work").join(format!("{}.mp4", Id::new().hex()));
         let done = media::small(&from, &to).await;

@@ -251,7 +251,11 @@ impl Viewer {
     /// Whether it stays open.
     pub fn draw(&mut self, app: &mut App, e: &Arc<Engine>, ui: &mut Ui, full: Rect, pics: &mut Pictures, acts: &mut Vec<Act>) -> bool {
         let mut stay = true;
-        egui::Area::new(EId::unique("viewer")).order(egui::Order::Foreground).fixed_pos(full.min).show(ui.ctx(), |ui| stay = self.inside(app, e, ui, full, pics, acts));
+        egui::Area::new(EId::unique("viewer")).order(egui::Order::Foreground).fixed_pos(full.min).show(ui.ctx(), |ui| {
+            // It's as large as the window, or the wheel goes to what's behind.
+            ui.expand_to_include_rect(full);
+            stay = self.inside(app, e, ui, full, pics, acts);
+        });
         stay
     }
 

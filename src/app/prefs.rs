@@ -448,6 +448,12 @@ impl Prefs {
             if p.row(Ic::Book, 0, "Guide", "") {
                 *a.dialog = Some(Dialog::Guide { page: 1 });
             }
+            if crate::update::possible() {
+                if p.row(Ic::Down, 2, "Check for updates", &app.update_answer()) {
+                    app.look_for_update(true);
+                }
+                p.switch(Some((Ic::Clock, 4)), "Look for updates by itself", &mut app.set.updates);
+            }
         });
         p.note(&format!("Teleshelf {}. Not made or approved by Telegram. Its rules don't allow bots as cloud storage, so it may block the bot or the channel. Keep another copy of what you can't lose.", env!("CARGO_PKG_VERSION")));
     }

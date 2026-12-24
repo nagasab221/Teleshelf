@@ -5,7 +5,7 @@ use crate::model::{Id, Item, clean_name, now};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// How long other computers have to hear that something is gone.
 const REMEMBER_DEAD: i64 = 120 * 24 * 3600 * 1000;
@@ -29,6 +29,14 @@ fn write<T: Serialize>(v: &T) -> Vec<u8> {
     postcard::to_stdvec(v).expect("can be written")
 }
 
+/// Size, and when it was changed, in seconds and nanoseconds.
+pub type Seen = (u64, i64, i64);
+
+fn place(b: Vec<u8>) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    PathBuf::from(std::ffi::OsString::from_vec(b))
+}
+
 impl Index {
     pub fn open(path: &Path) -> anyhow::Result<Index> {
         let db = Connection::open(path)?;
@@ -38,7 +46,8 @@ impl Index {
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS items(id BLOB PRIMARY KEY, data BLOB NOT NULL) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS here(id BLOB PRIMARY KEY, data BLOB NOT NULL) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS meta(name TEXT PRIMARY KEY, data BLOB NOT NULL) WITHOUT ROWID;",
+             CREATE TABLE IF NOT EXISTS meta(name TEXT PRIMARY KEY, data BLOB NOT NULL) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS origins(sid BLOB PRIMARY KEY, path BLOB NOT NULL, size INTEGER, mtime INTEGER, nanos INTEGER) WITHOUT ROWID;",
         )?;
         let format: Option<u32> = db.query_row("SELECT data FROM meta WHERE name='format'", [], |r| r.get::<_, Vec<u8>>(0)).optional()?.and_then(|b| read(&b));
         match format {
@@ -84,6 +93,25 @@ impl Index {
             Some(v) => self.db.execute("INSERT OR REPLACE INTO here VALUES(?, ?)", params![id.0, write(v)]),
             None => self.db.execute("DELETE FROM here WHERE id=?", [id.0]),
         });
+    }
+
+    /// Where the original of some content is on this computer: size and time
+    /// say whether it's still the same.
+    pub fn origin(&self, sid: Id) -> Option<(PathBuf, Seen)> {
+        let mut q = self.db.prepare_cached("SELECT path, size, mtime, nanos FROM origins WHERE sid=?").ok()?;
+        q.query_row([sid.0], |r| Ok((place(r.get(0)?), (r.get::<_, i64>(1)? as u64, r.get(2)?, r.get(3)?)))).ok()
+    }
+    pub fn origins(&self) -> Vec<(Id, PathBuf, Seen)> {
+        let Ok(mut q) = self.db.prepare("SELECT sid, path, size, mtime, nanos FROM origins") else { return vec![] };
+        let Ok(rows) = q.query_map([], |r| Ok((Id(r.get(0)?), place(r.get(1)?), (r.get::<_, i64>(2)? as u64, r.get(3)?, r.get(4)?)))) else { return vec![] };
+        rows.flatten().collect()
+    }
+    pub fn set_origin(&self, sid: Id, path: &Path, s: Seen) {
+        use std::os::unix::ffi::OsStrExt;
+        self.run(self.db.execute("INSERT OR REPLACE INTO origins VALUES(?,?,?,?,?)", params![sid.0, path.as_os_str().as_bytes(), s.0 as i64, s.1, s.2]));
+    }
+    pub fn drop_origin(&self, sid: Id) {
+        self.run(self.db.execute("DELETE FROM origins WHERE sid=?", [sid.0]));
     }
 
     fn run(&self, r: rusqlite::Result<usize>) {

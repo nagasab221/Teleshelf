@@ -228,6 +228,8 @@ impl Engine {
             } else {
                 // The original is at hand: a good moment for a small version.
                 self.offer_small(f.id, Some(f.path.clone()));
+                self.st.lock().set_origin(c.sid, &f.path, f.stamp);
+                self.near.lock().insert(c.sid);
                 r.safe.push(f);
             }
         }
@@ -248,7 +250,12 @@ impl Engine {
                 continue;
             }
             match trash::delete(&f.path) {
-                Ok(()) => n += 1,
+                Ok(()) => {
+                    n += 1;
+                    if let Some(c) = self.content(f.id) {
+                        self.near.lock().remove(&c.sid);
+                    }
+                }
                 Err(e) => why = Some(format!("Some couldn't be moved: {e}")),
             }
         }

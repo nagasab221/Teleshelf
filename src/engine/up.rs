@@ -112,6 +112,11 @@ impl Engine {
             && c.st.content(old.id).is_some_and(|c| c.size == stamp.size)
             && old.modified == stamp.millis()
         {
+            // Good to know where it is.
+            if let Some(sid) = old.content.as_ref().filter(|c| c.is_up()).map(|c| c.sid) {
+                c.st.set_origin(sid, path, stamp);
+                self.near.lock().insert(sid);
+            }
             n.same += 1;
             return Some(());
         }
@@ -459,7 +464,13 @@ impl Engine {
         let mut c = self.change();
         let Some(p) = c.st.here.get(&id).and_then(|h| h.pending.clone()).filter(|p| p.content.sid == sid) else { return Err(Stop::Gone) };
         let size = p.content.size;
-        let from = if let Source::File { path, .. } = &p.source { Some(path.clone()) } else { None };
+        let from = if let Source::File { path, stamp } = &p.source {
+            c.st.set_origin(sid, path, *stamp);
+            self.near.lock().insert(sid);
+            Some(path.clone())
+        } else {
+            None
+        };
         let mut content = p.content;
         content.parts.shrink_to_fit();
         let old = c.st.index.edit(id, true, |i| i.content.replace(content)).flatten();

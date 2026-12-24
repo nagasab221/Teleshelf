@@ -21,21 +21,36 @@ pub enum Wish {
 /// What was asked for while this one was closing already.
 static LATE: Mutex<Option<Wish>> = Mutex::new(None);
 static CLOSING: AtomicBool = AtomicBool::new(false);
+/// It was out of sight, and comes back like that.
+static HIDDEN: AtomicBool = AtomicBool::new(false);
 
 /// From now on wishes are for the one that comes next.
 pub fn closing() {
     CLOSING.store(true, SeqCst);
 }
 
+/// Closes to come back as whatever has its place by then.
+pub fn restart(hidden: bool) {
+    HIDDEN.store(hidden, SeqCst);
+    *LATE.lock() = Some(Wish::Show);
+    closing();
+}
+
+/// Where this program is. After an update the old file is gone, and the new
+/// one has its name.
+pub fn program() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(exe.to_str().and_then(|p| p.strip_suffix(" (deleted)")).map_or(exe.clone(), PathBuf::from))
+}
+
 /// At the very end: starts again if someone asked for that meanwhile.
 pub fn again() {
     use std::os::unix::process::CommandExt;
     let Some(w) = LATE.lock().take() else { return };
-    let Ok(exe) = std::env::current_exe() else { return };
-    // After an update the old file is gone, and the new one has its name.
-    let exe = exe.to_str().and_then(|p| p.strip_suffix(" (deleted)")).map_or(exe.clone(), PathBuf::from);
+    let Some(exe) = program() else { return };
     let mut c = std::process::Command::new(exe);
     match w {
+        Wish::Show if HIDDEN.load(SeqCst) => c.arg("--hidden"),
         Wish::Show | Wish::Quit => &mut c,
         Wish::Add(l) => c.args(l),
         Wish::Backup(l) => c.arg("--backup").args(l),
@@ -101,6 +116,9 @@ impl Door {
                 };
                 if CLOSING.load(SeqCst) {
                     let mut late = LATE.lock();
+                    if wish == Wish::Show {
+                        HIDDEN.store(false, SeqCst);
+                    }
                     *late = match (wish, late.take()) {
                         (Wish::Quit, _) => None,
                         // Files count for more than just a window.

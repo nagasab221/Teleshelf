@@ -70,6 +70,11 @@ impl Pc {
     }
 }
 
+/// The originals are gone, so that everything has to come from the channel.
+fn without(files: &[&Path]) {
+    files.iter().for_each(|f| std::fs::remove_file(f).unwrap());
+}
+
 struct World {
     fake: Arc<Fake>,
     key: RecoveryKey,
@@ -274,6 +279,7 @@ async fn a_lost_connection_only_delays() {
     assert_eq!(a.text("x.bin").await, bytes);
     w.fake.offline.store(false, Relaxed);
     a.all_up().await;
+    without(&[&p]);
     // And someone waiting for a file isn't left waiting for ever.
     w.fake.offline.store(true, Relaxed);
     let id = a.e.look(|ix| ix.find("x.bin")).unwrap();
@@ -485,6 +491,7 @@ async fn the_cache_stays_within_its_limit() {
     }
     a.e.go_up.notify_waiters();
     a.all_up().await;
+    all.iter().for_each(|f| without(&[&f.0]));
     let ids: Vec<Id> = (0..5).map(|n| a.e.look(|ix| ix.find(&format!("f{n}"))).unwrap()).collect();
     a.e.set_keep(&ids[..1], true);
     until("keeping", || a.e.transfers().is_empty()).await;
@@ -506,6 +513,7 @@ async fn the_cache_stays_within_its_limit() {
     a.e.add_path(Id::ROOT, &p);
     a.e.go_up.notify_waiters();
     a.all_up().await;
+    without(&[&p]);
     let id = a.e.look(|ix| ix.find("huge")).unwrap();
     let c = a.e.content(id).unwrap();
     let hold = a.e.cache.get(c.sid, c.size).unwrap();
@@ -529,6 +537,7 @@ async fn damaged_parts_are_never_handed_out() {
     a.e.add_path(Id::ROOT, &p);
     a.e.go_up.notify_waiters();
     a.all_up().await;
+    without(&[&p]);
     let id = a.e.look(|ix| ix.find("x")).unwrap();
     let c = a.e.content(id).unwrap();
     let doc = w.fake.doc_path(c.parts[0].msg);
@@ -618,6 +627,7 @@ async fn files_can_be_opened_right_after_the_start() {
     until("ready", || a.e.is_ready()).await;
     a.e.go_up.notify_waiters();
     a.all_up().await;
+    without(&[&p]);
     let id = a.e.look(|ix| ix.find("x.bin")).unwrap();
     a.e.free_space(&[id]);
     // Next morning, and the connection takes its time.
@@ -906,6 +916,8 @@ async fn the_spare_channel_is_a_whole_shelf() {
         m.remove(&a.e.content(id).unwrap().parts[0].msg);
     }
     a.e.keep_copies(&m);
+    // Of one the original is still where it was, of the other it isn't.
+    without(&[&w.files.path().join("In/f000")]);
     let (channel, title, lost) = a.e.move_to_spare().await.unwrap();
     assert_eq!((channel, title.as_str(), lost), (2, "Spare", 1));
     let a = a.restart(&there, &w.key).await;
@@ -916,4 +928,51 @@ async fn the_spare_channel_is_a_whole_shelf() {
     assert_eq!(a.text("In/f001").await.len(), 1001);
     assert_eq!(a.e.verify(|_, _| {}).await.unwrap(), [gone]);
     assert!(a.e.spare_state().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn originals_are_used_as_long_as_they_are_the_same() {
+    let w = world();
+    let a = pc(&w.fake, &w.key);
+    let mut all = vec![];
+    for n in 0..4 {
+        all.push(w.file(&format!("Study/A1/f{n}"), 900_000 + n));
+    }
+    a.e.add_paths(Id::ROOT, vec![w.files.path().join("Study")]);
+    until("adding", || a.e.look(|ix| ix.all().count()) == 6).await;
+    a.all_up().await;
+    let id = |a: &Pc, n: usize| a.e.look(|ix| ix.find(&format!("Study/A1/f{n}"))).unwrap();
+    // Read where they are: nothing comes down, and nothing is kept twice.
+    for (n, (_, b)) in all.iter().enumerate() {
+        assert_eq!(a.text(&format!("Study/A1/f{n}")).await, *b);
+        a.e.bring(id(&a, n), |_| panic!("nothing has to come")).await.unwrap();
+        assert_eq!((a.e.cached(id(&a, n)), a.e.here(id(&a, n)).0), (0, b.len() as u64));
+    }
+    assert_eq!(a.e.down.speed(), 0);
+
+    // One is changed, one deleted: they come from the channel, as they were.
+    std::fs::write(&all[0].0, b"something else").unwrap();
+    std::fs::remove_file(&all[1].0).unwrap();
+    for n in [0, 1] {
+        assert_eq!(a.text(&format!("Study/A1/f{n}")).await, all[n].1);
+        assert!(a.e.cached(id(&a, n)) > 0);
+        let sid = a.e.content(id(&a, n)).unwrap().sid;
+        assert!(a.e.st.lock().index.origin(sid).is_none());
+    }
+    // Written to on the shelf: the original isn't touched.
+    let f = a.e.open_work(id(&a, 2), false, Duration::from_secs(5)).await.unwrap();
+    f.write(0, b"new").unwrap();
+    assert_eq!(std::fs::read(&all[2].0).unwrap(), all[2].1);
+    a.e.close_work(id(&a, 2));
+
+    // From before this was known, all but one: found beside it.
+    let sid = a.e.content(id(&a, 3)).unwrap().sid;
+    w.file("Study/late", 5);
+    a.e.add_path(Id::ROOT, &w.files.path().join("Study/late"));
+    a.e.st.lock().index.drop_origin(sid);
+    let late = w.file("Study/A1/late", 50).0;
+    a.e.add_path(a.e.look(|ix| ix.find("Study/A1")).unwrap(), &late);
+    until("it goes up", || a.e.transfers().iter().all(|t| t.name != "late")).await;
+    a.e.find_origins();
+    assert_eq!(a.e.st.lock().index.origin(sid).map(|o| o.0), Some(all[3].0.clone()));
 }

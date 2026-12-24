@@ -9,6 +9,9 @@ use eframe::egui::{self, Align2, Color32, Id as EId, Rect, Sense, Stroke, Stroke
 pub struct Flow<'a> {
     pub ui: &'a mut Ui,
     pub t: Th,
+    /// Which look is on, and whether there's a folder: it's explained as it is.
+    pub cloud: bool,
+    pub folder: bool,
     pub x: f32,
     pub w: f32,
     pub y: f32,
@@ -224,8 +227,16 @@ pub fn needs(f: &mut Flow) {
 }
 
 pub fn daily(f: &mut Flow) {
-    f.point(Ic::Drop, COLOURS[2], "Adding files", "Drop files or whole folders on the window. Folders show up on the left like chats. Files dropped outside a folder land in **Quick drop**, which is **All files** in the cloud look.");
-    f.point(Ic::Home, COLOURS[0], "The folder on your computer", "**~/Teleshelf** is the same shelf. Open, save and edit files there with any program, and the changes go up by themselves.");
+    if f.cloud {
+        f.point(Ic::Drop, COLOURS[2], "Adding files", "Drop files or whole folders on the window, or press **+** beside the search. They go into the folder that's open.");
+        f.point(Ic::Folder, COLOURS[0], "Finding your way", "The strip on the left has everything by kind, and next to it are your folders. Opening one closes the one beside it. Drag the edge of the folders to make room for long names.");
+        f.point(Ic::Up, COLOURS[3], "While files go up", "A ring on the strip shows how far they are. Click it for the details, or to pause.");
+    } else {
+        f.point(Ic::Drop, COLOURS[2], "Adding files", "Drop files or whole folders on the window. Folders show up on the left like chats. Files dropped outside a folder land in **Quick drop**.");
+    }
+    if f.folder {
+        f.point(Ic::Home, COLOURS[0], "The folder on your computer", "**~/Teleshelf** is the same shelf. Open, save and edit files there with any program, and the changes go up by themselves.");
+    }
     f.point(Ic::Eye, COLOURS[4], "Opening and choosing", "A click opens. To choose something instead, point at it and click the small **box**. Then every click chooses, until you press **Esc**. Under Photos and Videos, the box beside a month takes all of it. **Ctrl** and **Shift** work too.");
     f.point(Ic::Copy, COLOURS[4], "Backing up a folder", "Right-click a folder in Dolphin and choose **Back up this folder**, or add it under **Backups** in the settings. What's new or changed in it goes up by itself while Teleshelf runs. Deleting a file on the computer doesn't delete it from the shelf.");
     f.point(Ic::Screen, COLOURS[3], "Without a connection", "Right-click a file or folder and choose **Keep on this PC** to always have it here. **Free up space here** does the opposite: it stays in the channel only.");
@@ -234,6 +245,12 @@ pub fn daily(f: &mut Flow) {
     f.point(Ic::Pack, COLOURS[3], "Making room", "Under **Storage** in the settings, Teleshelf checks which files in a folder of this PC are safe on the shelf and could be deleted here, and finds files that are on the shelf more than once.");
     f.point(Ic::Lock, COLOURS[2], "A passcode", "Set one in the settings if others use this computer. Teleshelf asks for it when it starts and after a while without use, and **Ctrl+L** locks it at once. Forgot it? Your account or the recovery key gets you back in.");
     f.point(Ic::Dots, COLOURS[5], "Closing the window", "Teleshelf keeps running, with an icon in the panel, so that uploads finish and the folder stays there. Quit it from the icon's menu or with **Ctrl+Q**.");
+    if crate::update::possible() {
+        f.point(Ic::Down, COLOURS[2], "Updates", "When a new version is out, a card appears on the left. **Update** fetches it and starts Teleshelf again; uploads go on where they were.");
+    }
+    if !f.folder {
+        f.point(Ic::Home, COLOURS[0], "A folder for other programs", "Teleshelf can also be a normal folder on this computer, to save and edit files with any program. Switch it on in the settings, under **Folder on this PC**.");
+    }
     ticks_told(f);
 }
 

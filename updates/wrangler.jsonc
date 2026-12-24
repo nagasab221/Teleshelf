@@ -1,0 +1,10 @@
+{
+  // Only hands out files: the newest version, and a signed note about it.
+  "$schema": "../server/node_modules/wrangler/config-schema.json",
+  "name": "teleshelf-updates",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "assets": { "directory": "./public" }
+}

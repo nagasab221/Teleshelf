@@ -1,0 +1,4 @@
+0.2.0
+- Teleshelf finds new versions by itself, and puts them in place when you press Update.
+- Files that are still where you added them from open from there, without downloading them.
+- The mouse wheel works in the guide and other windows, and the guide explains the look you use.

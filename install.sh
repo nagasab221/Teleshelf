@@ -1,6 +1,8 @@
 #!/bin/sh
 # Installs Teleshelf for this user only. Nothing needs root.
 #   ./install.sh            install or update
+#   ./install.sh --update   the same, but leaves a running one alone: it starts
+#                           again by itself
 #   ./install.sh --remove   take it off again (your shelf stays as it is)
 set -eu
 cd "$(dirname "$0")"
@@ -42,7 +44,7 @@ else
     new="${CARGO_TARGET_DIR:-target}/release/teleshelf"
 fi
 
-stop
+[ "${1:-}" = "--update" ] || stop
 mkdir -p "$(dirname "$bin")" "$(dirname "$app")" "$icons/256x256/apps" "$icons/scalable/apps"
 install -m 755 "$new" "$bin.new" && mv "$bin.new" "$bin"
 sed "s|@BIN@|$bin|" packaging/teleshelf.desktop > "$app"

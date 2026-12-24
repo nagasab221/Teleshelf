@@ -217,6 +217,7 @@ impl Files {
 
         // What moves is shown by the ring. Here is what has to be read.
         let foot = if self.doing(app, e).is_some_and(|d| d.trouble || d.left == 0) { self.strip(app, e, ui, r) } else { r.bottom() };
+        let foot = self.update_card(app, ui, r.with_max_y(foot));
         self.tree.build(e, self.at.0);
         let mut tree = std::mem::take(&mut self.tree);
         let y = r.top() + 64.0;

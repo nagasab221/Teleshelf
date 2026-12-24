@@ -47,7 +47,7 @@ impl App {
         s.coming.retain(|c| c.id != id);
         let e = s.engine.clone();
         let Some(name) = e.look(|ix| ix.get(id).map(|i| i.name.clone())) else { return };
-        let (held, size) = e.here(id);
+        let (held, size) = (e.cached(id), e.size(id));
         let got = Arc::new((AtomicU64::new(held), Meter::default()));
         let (post, told, engine) = (self.post.clone(), got.clone(), e.clone());
         let task = self.rt.spawn(async move {
