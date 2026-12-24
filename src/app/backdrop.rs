@@ -126,7 +126,7 @@ fn soften(b: &[u8]) -> Option<ColorImage> {
 
 /// Makes a picture of the person's ready to be kept as the background.
 pub fn prepare(b: &[u8]) -> Option<Vec<u8>> {
-    let i = unpack(b, MOST).or_else(|| super::viewer::other(b))?;
+    let i = unpack(b, MOST).or_else(|| super::viewer::other(b, MOST))?;
     let i = image::RgbaImage::from_raw(i.width() as u32, i.height() as u32, i.pixels().iter().flat_map(|p| p.to_array()).collect())?;
     let mut out = vec![];
     let i = image::DynamicImage::ImageRgba8(i).into_rgb8();

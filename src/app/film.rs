@@ -103,6 +103,9 @@ impl Feed for FromShelf {
     }
 }
 
+/// Short clips always begin at the beginning: seconds.
+const LONG: f64 = 180.0;
+
 pub struct Film {
     player: Player,
     /// The file that's played.
@@ -115,18 +118,26 @@ pub struct Film {
     /// How much of the bars is to be seen.
     pub shown: f32,
     fill: tokio::task::AbortHandle,
+    /// What it's a film of: the small version counts as the same.
+    of: (Arc<Engine>, Id),
+    kept: Instant,
+    /// Where it went on from, to be told for a moment.
+    from: Option<f64>,
+    /// Something's in front of it that the keys are for.
+    pub quiet: bool,
     began: Instant,
     frames: u32,
 }
 
 impl Drop for Film {
     fn drop(&mut self) {
+        self.keep();
         self.fill.abort();
     }
 }
 
 impl Film {
-    pub fn new(app: &mut App, e: &Arc<Engine>, ctx: &egui::Context, id: Id, start: f64) -> Result<Film, &'static str> {
+    pub fn new(app: &mut App, e: &Arc<Engine>, ctx: &egui::Context, of: Id, id: Id, start: Option<f64>) -> Result<Film, &'static str> {
         // One sound at a time.
         if let Some(m) = &app.music {
             m.pause(true);
@@ -137,9 +148,11 @@ impl Film {
             let c = ctx.clone();
             g.cinema = Some(Cinema::new(g.gl.clone(), move || c.request_repaint())?);
         }
+        let from = if start.is_none() { e.look(|ix| ix.spot(of)).map(|s| s.0) } else { None };
+        let start = start.or(from).unwrap_or(0.0);
         let player = g.cinema.as_ref().expect("just made").play(feed, start, app.set.volume, app.set.muted);
         let fill = app.rt.spawn(e.clone().fill(id)).abort_handle();
-        Ok(Film { player, id, moved: Instant::now(), grab: None, asked: Instant::now(), shown: 1.0, fill, began: Instant::now(), frames: 0 })
+        Ok(Film { player, of: (e.clone(), of), kept: Instant::now(), from, quiet: false, id, moved: Instant::now(), grab: None, asked: Instant::now(), shown: 1.0, fill, began: Instant::now(), frames: 0 })
     }
 
     /// For tests: how it's going.
@@ -147,6 +160,13 @@ impl Film {
     pub fn says(&self) -> String {
         let s = self.player.state();
         format!("film {}x{} at {:.2} of {:.2} ahead {:.1} {}{}{}{} with {:?} sound {} {:?}", s.width, s.height, s.at, s.length, s.ahead, if s.loaded { "loaded " } else { "" }, if s.paused { "paused " } else { "" }, if s.waiting { "waiting " } else { "" }, if s.ended { "ended " } else { "" }, s.helper, s.sound, s.problem)
+    }
+    /// Keeps in mind where it is, for the next time.
+    fn keep(&self) {
+        let s = self.player.state();
+        if s.loaded && s.length >= LONG && (s.at > 0.0 || s.ended) {
+            self.of.0.stopped_at(self.of.1, if s.ended { s.length } else { s.at }, s.length);
+        }
     }
     /// Where it is, in seconds.
     pub fn at(&self) -> f64 {
@@ -219,7 +239,8 @@ impl Film {
         let mut pause = bg.clicked();
         let mut to = None;
         // Keys.
-        let hit = |k: Key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+        let quiet = self.quiet;
+        let hit = |k: Key| !quiet && ui.input_mut(|i| i.consume_key(Modifiers::NONE, k));
         pause |= hit(Key::Space) || hit(Key::K);
         wide |= hit(Key::F) || bg.double_clicked();
         for (k, by) in [(Key::ArrowLeft, -5.0), (Key::ArrowRight, 5.0), (Key::J, -10.0), (Key::L, 10.0)] {
@@ -237,6 +258,24 @@ impl Film {
         if hit(Key::M) {
             self.set_mute(app, !s.muted);
             self.moved = Instant::now();
+        }
+
+        if self.kept.elapsed() > Duration::from_secs(5) {
+            self.kept = Instant::now();
+            self.keep();
+        }
+        if let Some(v) = self.from.filter(|_| s.loaded && s.problem.is_none()) {
+            let words = format!("Going on from {}", show::length(v as u32));
+            let (a, b) = (line(ui.painter(), &words, 13.0, W::N, Color32::WHITE, 300.0).size().x, super::widgets::wide(ui, "Start over"));
+            let r = Rect::from_min_size(pos2(full.left() + 18.0, full.bottom() - 112.0), vec2(a + b + 26.0, 36.0));
+            ui.painter().rect_filled(r, 18.0, Color32::from_black_alpha(190));
+            text(ui.painter(), pos2(r.left() + 16.0, r.center().y), Align2::LEFT_CENTER, &words, 13.0, W::N, Color32::WHITE, 300.0);
+            if super::widgets::button_at(ui, t, Rect::from_min_size(pos2(r.right() - b - 4.0, r.top() + 3.0), vec2(b, 30.0)), "Start over", super::widgets::Kind::Link, true).clicked() {
+                to = Some(0.0);
+                self.from = None;
+            } else if s.at > v + 7.0 || s.at + 1.0 < v {
+                self.from = None;
+            }
         }
 
         // Waiting, or loading at first.

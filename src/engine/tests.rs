@@ -1022,3 +1022,24 @@ async fn a_copied_folder_can_be_kept_synced() {
     assert_eq!(w.fake.count(), up + 1);
     assert_eq!(a.paths().len(), 7);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn where_someone_stopped_and_what_was_pasted_stay() {
+    let w = world();
+    let a = pc(&w.fake, &w.key);
+    let id = a.e.add_bytes(Id::ROOT, "Shot.png", b"one").unwrap();
+    let two = a.e.add_bytes(Id::ROOT, "Shot.png", b"two two").unwrap();
+    until("both are up", || a.e.marks(&[id, two]).iter().all(|m| m.up)).await;
+    assert_eq!((a.text("Shot.png").await, a.text("Shot (2).png").await), (b"one".to_vec(), b"two two".to_vec()));
+    assert_eq!(a.e.whole(two).await.unwrap(), b"two two");
+
+    let spot = || a.e.look(|ix| ix.spot(id));
+    a.e.stopped_at(id, 4.0, 900.0);
+    assert_eq!(spot(), None);
+    a.e.stopped_at(id, 400.0, 900.0);
+    assert_eq!(spot(), Some((400.0, 900.0)));
+    // Kept on the disk, and gone once it was watched to the end.
+    assert_eq!(crate::index::Index::open(&a.e.dir.join("shelf.db")).unwrap().spot(id), Some((400.0, 900.0)));
+    a.e.stopped_at(id, 890.0, 900.0);
+    assert_eq!(spot(), None);
+}

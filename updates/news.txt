@@ -1,3 +1,10 @@
+0.4.0
+- Copy and paste: right-click a picture and copy it into a chat or document. Copied files can be pasted in Dolphin, and files or screenshots from elsewhere can be pasted here with Ctrl+V.
+- Long videos and recordings go on where you stopped.
+- Set a picture as your wallpaper from its right-click menu.
+- The picture viewer has a right-click menu. Delete goes on to the next picture, R turns it on the screen.
+- The mouse's back and forward buttons go through folders, typing jumps to a file, and Ctrl with the wheel makes photos and cards larger or smaller.
+
 0.3.1
 - You can see which files open right away and which have to be downloaded first: a small screen means it's on this PC, a cloud with an arrow means cloud only. Originals that are still on this PC count too.
 

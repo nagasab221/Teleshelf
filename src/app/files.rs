@@ -134,6 +134,10 @@ impl Row {
     pub fn is_page(&self) -> bool {
         !self.dir && media::has_pages(&self.name)
     }
+    /// Can be put on the clipboard and the desktop as a picture.
+    pub fn is_picture(&self) -> bool {
+        !self.dir && self.kind == Sort::Picture && !self.name.to_lowercase().ends_with(".svg")
+    }
     pub fn is_media(&self) -> bool {
         !self.dir && matches!(self.kind, Sort::Picture | Sort::Video)
     }
@@ -216,6 +220,14 @@ pub enum Act {
     /// In the program meant for it.
     Outside(Id),
     Copy(Vec<Id>),
+    /// Files onto the clipboard.
+    Clip(Vec<Id>),
+    /// A picture onto the clipboard, as a picture and as a file.
+    ClipPicture(Id),
+    ClipName(Id),
+    /// Adds what's on the clipboard.
+    Paste,
+    Wallpaper(Id),
     Keep(Vec<Id>, bool),
     Free(Vec<Id>),
     Rename(Id),
@@ -292,6 +304,17 @@ pub struct Files {
     sort_for: Option<String>,
     /// When it was last checked which originals are there.
     looked: Option<Instant>,
+    /// The places one was at, and which of them is shown.
+    trail: Vec<(Page, Part, Id)>,
+    trail_at: usize,
+    /// Letters typed one after the other, to go to a file.
+    typed: (String, Option<Instant>),
+    /// Whether egui told of the V that's held down, and when Ctrl was last
+    /// held.
+    told_v: bool,
+    ctrl: Option<Instant>,
+    /// The size of the photos was changed, and has to be saved.
+    zoomed: Option<Instant>,
     near_seen: u64,
     /// Folders on the shelf that are synced, and with which ones here.
     synced: Vec<(Id, std::path::PathBuf)>,
@@ -429,6 +452,7 @@ impl Files {
             self.page = Page::Shelf;
         }
         self.refresh(app, &e, ui.ctx());
+        self.remember();
         self.picking &= !self.sel.is_empty();
         let t = app.t;
 
@@ -494,7 +518,11 @@ impl Files {
             self.drop_sign(&e, ui, main, &t);
         }
         if live {
-            self.keys(app, ui.ctx());
+            self.keys(app, &e, ui.ctx());
+        }
+        if let Some(v) = &mut self.viewer {
+            // A menu is closed by the same keys.
+            v.quiet = self.dialog.is_some() || egui::Popup::is_any_open(ui.ctx());
         }
         if let Some(mut v) = self.viewer.take()
             && v.draw(app, &e, ui, whole, &mut self.pics, &mut self.acts)
@@ -761,6 +789,17 @@ impl Files {
                 self.moving_at = None;
                 app.say(format!("{} isn't synced any more. What's on the shelf stays there.", p.file_name().unwrap_or_default().to_string_lossy()));
             }
+            Act::Clip(ids) => app.copy_files(ids),
+            Act::ClipPicture(id) => app.bring(id, super::coming::Then::Copy),
+            Act::ClipName(id) => {
+                let window = app.window.lock().clone();
+                if let (Some(n), Some(c)) = (e.look(|ix| ix.get(id).map(|i| i.name.clone())), window) {
+                    c.copy_text(n);
+                    app.say("Name copied");
+                }
+            }
+            Act::Paste => app.paste(self.folder()),
+            Act::Wallpaper(id) => app.bring(id, super::coming::Then::Wallpaper),
             Act::Outside(id) => app.open_file(id),
             Act::Reveal(id) => {
                 let Some(p) = self.outside(app, e, id).filter(|_| app.set.folder_on) else { return app.say("Turn on the folder in the settings to see it in your file manager.") };
@@ -877,23 +916,29 @@ impl Files {
     }
     /// The button that sorts, with its menu.
     fn sort_button(&mut self, app: &mut App, ui: &mut Ui, t: &Th, b: Rect) {
-        let usual = self.usual(app);
-        let now = self.sort.unwrap_or(usual);
         let q = icon_button(ui, t, b, Ic::Sort, "Sort", if self.sort.is_some() { t.link } else { t.sub });
         let mut new = None;
-        egui::Popup::menu(&q).show(|ui| {
+        egui::Popup::menu(&q).show(|ui| new = self.sort_lines(app, ui, t, 156.0));
+        if let Some(n) = new {
+            self.sort_by(app, n);
+        }
+    }
+    /// What it can be sorted by. The choice, if one was made.
+    fn sort_lines(&self, app: &App, ui: &mut Ui, t: &Th, w: f32) -> Option<Option<(Col, bool)>> {
+        let usual = self.usual(app);
+        let now = self.sort.unwrap_or(usual);
+        let mut new = None;
+        {
             for (c, name) in [(Col::Name, "Name"), (Col::Changed, "Date changed"), (Col::Added, if self.page == Page::Trash { "Date deleted" } else { "Date added" }), (Col::Size, "Size")] {
                 let on = now.0 == c;
                 // The same again turns it round.
-                if choice(ui, t, name, on, Some(if now.1 { Ic::Down } else { Ic::Up }), 156.0) {
+                if choice(ui, t, name, on, Some(if now.1 { Ic::Down } else { Ic::Up }), w) {
                     new = Some((c, if on { !now.1 } else { c != Col::Name }));
                     ui.close();
                 }
             }
-        });
-        if let Some(n) = new {
-            self.sort_by(app, Some(n).filter(|n| *n != usual));
         }
+        new.map(|n| Some(n).filter(|n| *n != usual))
     }
 
     /// With which folder here one on the shelf is synced, and whether it's
@@ -915,9 +960,98 @@ impl Files {
         Some(m.at().join(e.look(|ix| ix.path(id))))
     }
 
-    fn keys(&mut self, app: &App, ctx: &egui::Context) {
+    /// Keeps the trail of where one was.
+    fn remember(&mut self) {
+        let now = (self.page, self.part, self.at.0);
+        if self.trail.get(self.trail_at) == Some(&now) {
+            return;
+        }
+        if !self.trail.is_empty() {
+            self.trail.truncate(self.trail_at + 1);
+        }
+        self.trail.push(now);
+        if self.trail.len() > 100 {
+            self.trail.remove(0);
+        }
+        self.trail_at = self.trail.len() - 1;
+    }
+    /// Back to where one was before, or on again.
+    fn walk(&mut self, e: &Engine, on: bool) {
+        let there = |t: &(Page, Part, Id)| t.0 != Page::Shelf || t.2 == Id::ROOT || e.look(|ix| ix.is_dir(t.2) && !ix.in_trash(t.2));
+        let to = if on { (self.trail_at + 1..self.trail.len()).find(|n| there(&self.trail[*n])) } else { (0..self.trail_at.min(self.trail.len())).rev().find(|n| there(&self.trail[*n])) };
+        // A search is left first.
+        if !on && !self.search.is_empty() {
+            return self.search.clear();
+        }
+        let Some(n) = to else { return };
+        (self.page, self.part) = (self.trail[n].0, self.trail[n].1);
+        self.at = Id2(self.trail[n].2);
+        self.trail_at = n;
+        self.search.clear();
+        self.sel.clear();
+    }
+
+    /// Letters go to the file that begins with them.
+    fn go_to_letters(&mut self, ctx: &egui::Context) {
+        let new: String = ctx.input(|i| i.events.iter().filter_map(|e| if let egui::Event::Text(s) = e { Some(s.as_str()) } else { None }).collect());
+        if new.is_empty() {
+            return;
+        }
+        let old = self.typed.1.is_none_or(|t| t.elapsed() > Duration::from_millis(1000));
+        if old {
+            if new.trim().is_empty() {
+                return;
+            }
+            self.typed.0.clear();
+        }
+        self.typed.0 += &new.to_lowercase();
+        self.typed.1 = Some(Instant::now());
+        let word = self.typed.0.clone();
+        // The same letter again: the next one that begins with it.
+        let first = word.chars().next().unwrap_or(' ');
+        let again = word.chars().count() > 1 && word.chars().all(|c| c == first);
+        let from = self.anchor.and_then(|a| self.rows.iter().position(|r| r.id == a)).map_or(0, |n| n + again as usize);
+        let find = |w: &str| {
+            let n = self.rows.len();
+            (0..n).map(|i| (from + i) % n).find(|i| self.rows[*i].name.to_lowercase().starts_with(w)).map(|i| self.rows[i].id)
+        };
+        if let Some(id) = find(&word).or_else(|| if again { find(&first.to_string()) } else { None }) {
+            self.acts.push(Act::Only(id));
+            self.scroll_to = Some(id);
+        }
+    }
+
+    fn keys(&mut self, app: &App, e: &Engine, ctx: &egui::Context) {
         use egui::Modifiers as M;
         let typing = ctx.egui_wants_keyboard_input();
+        let (back, on) = ctx.input(|i| (i.pointer.button_pressed(egui::PointerButton::Extra1), i.pointer.button_pressed(egui::PointerButton::Extra2)));
+        if back || on {
+            return self.walk(e, on);
+        }
+        // egui tells of text and plain pictures that are pasted. For anything
+        // else there's only the key that's let go.
+        if ctx.input(|i| i.modifiers.command) {
+            self.ctrl = Some(Instant::now());
+        }
+        let ctrl = self.ctrl.is_some_and(|t| t.elapsed() < Duration::from_millis(600));
+        let (mut copy, mut paste) = (false, false);
+        ctx.input(|i| {
+            for e in &i.events {
+                match e {
+                    egui::Event::Copy => copy = true,
+                    egui::Event::Paste(_) | egui::Event::PasteImage(_) => (paste, self.told_v) = (true, true),
+                    egui::Event::Key { key: Key::V, pressed: true, .. } => self.told_v = true,
+                    egui::Event::Key { key: Key::V, pressed: false, modifiers, .. } => {
+                        paste |= (ctrl || modifiers.command) && !self.told_v;
+                        self.told_v = false;
+                    }
+                    _ => {}
+                }
+            }
+        });
+        if egui::Popup::is_any_open(ctx) {
+            return;
+        }
         let hit = |m: M, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
         if hit(M::CTRL, Key::F) {
             ctx.memory_mut(|m| m.request_focus(EId::unique("search")));
@@ -935,7 +1069,27 @@ impl Files {
         if typing {
             return;
         }
+        if paste && !matches!(self.page, Page::Trash | Page::Prefs | Page::Transfers) {
+            self.acts.push(Act::Paste);
+        }
+        for (k, on) in [(Key::ArrowLeft, false), (Key::ArrowRight, true)] {
+            if hit(M::ALT, k) {
+                return self.walk(e, on);
+            }
+        }
+        if self.page == Page::Prefs {
+            return;
+        }
+        if hit(M::NONE, Key::Backspace) && self.search.is_empty() {
+            if self.page != Page::Shelf {
+                self.acts.push(Act::Page(Page::Shelf));
+            } else if self.at.0 != Id::ROOT {
+                self.acts.push(Act::Find(self.at.0));
+            }
+            return;
+        }
         if let Some(m) = &app.music
+            && self.typed.1.is_none_or(|t| t.elapsed() > Duration::from_millis(1000))
             && ctx.memory(|m| m.focused().is_none())
             && hit(M::NONE, Key::Space)
         {
@@ -948,7 +1102,12 @@ impl Files {
         if hit(M::CTRL | M::SHIFT, Key::N) {
             self.acts.push(Act::NewFolder);
         }
+        self.go_to_letters(ctx);
         let all = self.chosen();
+        if copy && !all.is_empty() && self.page != Page::Trash {
+            let one = if let [one] = all[..] { self.rows.iter().find(|r| r.id == one && r.is_picture()) } else { None };
+            self.acts.push(one.map_or_else(|| Act::Clip(all.clone()), |r| Act::ClipPicture(r.id)));
+        }
         if hit(M::NONE, Key::Delete) && !all.is_empty() {
             self.acts.push(if self.page == Page::Trash { Act::Purge(all.clone()) } else { Act::Trash(all.clone()) });
         }
@@ -959,6 +1118,11 @@ impl Files {
             if hit(M::NONE, Key::Enter) {
                 self.acts.push(Act::Open(one));
             }
+        }
+        let ends = if hit(M::NONE, Key::Home) { self.rows.first() } else if hit(M::NONE, Key::End) { self.rows.last() } else { None };
+        if let Some(id) = ends.map(|r| r.id) {
+            self.acts.push(Act::Only(id));
+            self.scroll_to = Some(id);
         }
         let step = if hit(M::NONE, Key::ArrowDown) || hit(M::NONE, Key::ArrowRight) {
             1
@@ -1390,7 +1554,7 @@ impl Files {
             self.sel.clear();
         }
         if shelf {
-            let mut a = None;
+            let (mut a, mut sort) = (None, None);
             back.context_menu(|ui| {
                 if item(ui, &t, Ic::Folder, "New folder") {
                     a = Some(Act::NewFolder);
@@ -1401,8 +1565,22 @@ impl Files {
                 if item(ui, &t, Ic::Pack, "Add a folder…") {
                     a = Some(Act::AddFolder);
                 }
+                if item(ui, &t, Ic::Copy, "Paste") {
+                    a = Some(Act::Paste);
+                }
+                if self.sort_for.is_some() {
+                    gap(ui, &t);
+                    let (r, _) = ui.allocate_exact_size(vec2(MENU, 22.0), Sense::hover());
+                    text(ui.painter(), pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, "Sort by", 12.0, W::N, t.sub, r.width());
+                    if let Some(s) = self.sort_lines(app, ui, &t, MENU) {
+                        sort = Some(s);
+                    }
+                }
             });
             self.acts.extend(a);
+            if let Some(s) = sort {
+                self.sort_by(app, s);
+            }
         }
         let nothing = match view {
             View::List => self.rows.is_empty(),
@@ -1412,11 +1590,33 @@ impl Files {
         if nothing {
             return self.nothing(e, ui, body, &t);
         }
+        if view == View::Wall || view == View::Chat && self.cloud {
+            self.zoom(app, ui, body);
+        }
         match view {
             View::Chat if self.cloud => self.cards(app, e, ui, body),
             View::Chat => self.chat(app, e, ui, body),
             View::List => self.list(app, e, ui, body),
             View::Wall => self.wall(app, e, ui, body),
+        }
+    }
+
+    /// Ctrl and the wheel make photos and cards larger or smaller.
+    fn zoom(&mut self, app: &mut App, ui: &Ui, r: Rect) {
+        let by = ui.input(|i| i.zoom_delta());
+        if by != 1.0 && ui.is_enabled() && ui.rect_contains_pointer(r) {
+            app.set.tile = (app.set.tile * by).clamp(0.6, 2.6);
+            self.zoomed = Some(Instant::now());
+            self.cells_for.2 = -1;
+        }
+        if let Some(z) = self.zoomed {
+            let wait = Duration::from_millis(700);
+            if z.elapsed() >= wait {
+                self.zoomed = None;
+                app.save();
+            } else {
+                ui.ctx().request_repaint_after(wait - z.elapsed());
+            }
         }
     }
 
@@ -2043,6 +2243,16 @@ impl Files {
             if one && item(ui, t, Ic::Home, "Show in file manager") {
                 a = Some(Act::Reveal(r.id));
             }
+            if one && r.is_picture() {
+                if item(ui, t, Ic::Copy, "Copy picture") {
+                    a = Some(Act::ClipPicture(r.id));
+                }
+                if item(ui, t, Ic::Screen, "Set as wallpaper") {
+                    a = Some(Act::Wallpaper(r.id));
+                }
+            } else if item(ui, t, Ic::Copy, "Copy") {
+                a = Some(Act::Clip(ids.clone()));
+            }
             if one && r.kind == Sort::Sound && !r.dir && item(ui, t, Ic::Eye, "Open in another program") {
                 a = Some(Act::Outside(r.id));
             }
@@ -2111,6 +2321,9 @@ impl Files {
             gap(ui, t);
             if one && item(ui, t, Ic::Pen, "Rename") {
                 a = Some(Act::Rename(r.id));
+            }
+            if one && item(ui, t, Ic::Doc, "Copy name") {
+                a = Some(Act::ClipName(r.id));
             }
             if one && r.dir && item(ui, t, Ic::Star, "Colour and picture") {
                 a = Some(Act::Look(r.id));
@@ -2241,6 +2454,12 @@ impl Files {
                 p.rect_filled(b, 9.0, Color32::from_black_alpha(150));
                 text(p, b.center(), Align2::CENTER_CENTER, &s, 11.5, W::M, Color32::WHITE, 90.0);
             }
+        }
+        // How far one got, like a mark in a book.
+        if let Some((at, length)) = if row.kind == Sort::Video { e.look(|ix| ix.spot(row.id)) } else { None } {
+            let b = Rect::from_min_max(pos2(r.left(), r.bottom() - 4.0), r.max);
+            p.rect_filled(b, 0.0, Color32::from_black_alpha(140));
+            p.rect_filled(b.with_max_x(b.left() + b.width() * (at / length).clamp(0.0, 1.0) as f32), 0.0, t.accent);
         }
         if row.loved {
             let c = pos2(r.right() - 15.0, r.bottom() - 15.0);
@@ -2463,10 +2682,10 @@ impl Files {
 
     // ---- wall ----
 
-    fn lay_wall(&mut self, w: f32) {
+    fn lay_wall(&mut self, w: f32, zoom: f32) {
         self.cells.clear();
         const GAP: f32 = 4.0;
-        let goal: f32 = if w > 900.0 { 150.0 } else { 122.0 };
+        let goal: f32 = if w > 900.0 { 150.0 } else { 122.0 } * zoom;
         let mut y = 4.0;
         let mut last = String::new();
         let mut head = None;
@@ -2523,7 +2742,7 @@ impl Files {
         let w = r.width() - 24.0;
         let key = (self.turn, View::Wall, w as i32);
         if self.cells_for != key {
-            self.lay_wall(w);
+            self.lay_wall(w, app.set.tile);
             self.cells_for = key;
         }
         let other = self.rows.iter().filter(|r| !r.dir && !r.is_media()).count();

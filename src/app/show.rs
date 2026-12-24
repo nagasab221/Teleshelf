@@ -165,6 +165,12 @@ pub fn full(ms: i64) -> String {
     format!("{} {} {}, {}", d.day, MONTHS[d.month as usize], d.year, d.clock())
 }
 
+/// For the name of a file: it sorts by itself.
+pub fn stamp(ms: i64) -> String {
+    let d = local(ms);
+    format!("{}-{:02}-{:02} {:02}.{:02}.{:02}", d.year, d.month + 1, d.day, d.hour, d.minute, ms.div_euclid(1000).rem_euclid(60))
+}
+
 pub fn kind_icon(k: Kind) -> Ic {
     match k {
         Kind::Video => Ic::Film,

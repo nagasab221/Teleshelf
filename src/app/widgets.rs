@@ -161,7 +161,7 @@ pub fn switch_at(ui: &mut Ui, t: &Th, right_center: egui::Pos2, name: &str, on: 
     r
 }
 
-const MENU: f32 = 214.0;
+pub const MENU: f32 = 214.0;
 
 /// A line in a menu.
 pub fn item(ui: &mut Ui, t: &Th, i: Ic, label: &str) -> bool {

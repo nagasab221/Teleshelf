@@ -68,6 +68,15 @@ impl Engine {
         Ok((id, w))
     }
 
+    /// A new file with this in it. If the name is taken, it gets a number.
+    pub fn add_bytes(&self, parent: Id, name: &str, b: &[u8]) -> io::Result<Id> {
+        let name = self.look(|ix| ix.free_name(parent, name, None));
+        let (id, w) = self.create(parent, &name)?;
+        let r = w.write(0, b);
+        self.close_work(id);
+        r.map(|_| id)
+    }
+
     /// Opens a file for changing it. Unless `empty`, all of it has to be here
     /// first, which may take a while.
     pub async fn open_work(&self, id: Id, empty: bool, patience: Duration) -> Result<Arc<Work>, down::ReadError> {

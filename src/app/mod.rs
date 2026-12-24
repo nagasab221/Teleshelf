@@ -1,6 +1,7 @@
 //! The window.
 
 mod backdrop;
+pub mod clip;
 mod coming;
 mod dialogs;
 mod film;

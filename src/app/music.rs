@@ -20,6 +20,8 @@ pub const TALL: f32 = 54.0;
 const SPEEDS: [f64; 7] = [0.5, 0.75, 0.9, 1.0, 1.25, 1.5, 2.0];
 /// The next one is fetched in advance if it's no larger.
 const AHEAD: u64 = 80 << 20;
+/// Where one stopped matters in lessons, not in songs: seconds.
+const LONG: f64 = 600.0;
 
 /// What's playing. It lives apart from the window and what's shown in it.
 pub struct Music {
@@ -56,6 +58,7 @@ impl Drop for Music {
     fn drop(&mut self) {
         self.follow.abort();
         let mut n = self.all.now.lock();
+        self.all.keep(&n);
         n.player = None;
         if let Some(f) = n.fill.take() {
             f.abort();
@@ -65,12 +68,14 @@ impl Drop for Music {
 
 impl Inner {
     fn play(&self, n: &mut Now, at: usize) {
+        self.keep(n);
         let id = n.list[at];
         n.at = at;
+        let start = self.e.look(|ix| ix.spot(id)).map_or(0.0, |s| s.0);
         if let Some(f) = n.fill.take() {
             f.abort();
         }
-        n.player = Some(self.sounds.play(FromShelf::new(&self.e, &self.rt, id), n.volume, n.muted, n.speed));
+        n.player = Some(self.sounds.play(FromShelf::new(&self.e, &self.rt, id), start, n.volume, n.muted, n.speed));
         let (e, next) = (self.e.clone(), n.list.get(at + 1).copied().filter(|i| self.e.size(*i) <= AHEAD));
         n.fill = Some(
             self.rt
@@ -82,6 +87,14 @@ impl Inner {
                 })
                 .abort_handle(),
         );
+    }
+
+    /// Keeps in mind where it is.
+    fn keep(&self, n: &Now) {
+        let (Some(id), Some(s)) = (n.list.get(n.at), n.player.as_ref().map(Player::state)) else { return };
+        if s.loaded && s.length >= LONG && (s.at > 0.0 || s.ended) {
+            self.e.stopped_at(*id, if s.ended { s.length } else { s.at }, s.length);
+        }
     }
 
     /// One step on or back, past those that aren't there any more.
@@ -119,12 +132,18 @@ impl Music {
         // Here and not where it's drawn, as there may be no window.
         let weak = Arc::downgrade(&all);
         let follow = rt.spawn(async move {
+            let mut kept = Instant::now();
             loop {
                 go.notified().await;
                 let Some(a) = weak.upgrade() else { return };
                 let mut n = a.now.lock();
                 if n.player.as_ref().is_some_and(|p| p.state().ended) {
+                    // Watched to the end, whether or not there's another one.
+                    a.keep(&n);
                     a.step(&mut n, false);
+                } else if kept.elapsed() > Duration::from_secs(5) {
+                    kept = Instant::now();
+                    a.keep(&n);
                 }
             }
         });
@@ -205,7 +224,13 @@ impl App {
             self.music = Music::new(&s.engine, &self.rt, &self.window, &self.set).ok();
         }
         match &self.music {
-            Some(m) => m.play(list, id),
+            Some(m) => {
+                m.play(list, id);
+                if let Some((at, _)) = s.engine.look(|ix| ix.spot(id)) {
+                    let s = format!("Going on from {}", show::length(at as u32));
+                    self.say(s);
+                }
+            }
             // Without mpv another program has to do it.
             None => self.open_file(id),
         }

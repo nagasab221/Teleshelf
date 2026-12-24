@@ -277,6 +277,20 @@ impl Engine {
         Ok(())
     }
 
+    /// All of a file, in memory.
+    pub async fn whole(&self, id: Id) -> Result<Vec<u8>, ReadError> {
+        let size = self.size(id);
+        let mut b = Vec::with_capacity(size as usize);
+        while (b.len() as u64) < size {
+            let p = self.read(id, b.len() as u64, 8 * BLOCK_PLAIN, Duration::from_secs(60)).await?;
+            if p.is_empty() {
+                break;
+            }
+            b.extend_from_slice(&p);
+        }
+        Ok(b)
+    }
+
     /// How many bytes of a file are on this computer, and how many it has.
     pub fn here(&self, id: Id) -> (u64, u64) {
         let Some(c) = self.content(id) else { return (0, 0) };

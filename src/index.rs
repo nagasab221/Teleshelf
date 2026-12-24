@@ -20,6 +20,7 @@ pub struct Index {
     pub changes: u64,
     /// Counts changes that the copy in the channel should have.
     pub shared_changes: u64,
+    spots: HashMap<Id, (f64, f64)>,
 }
 
 fn read<T: DeserializeOwned>(b: &[u8]) -> Option<T> {
@@ -47,7 +48,8 @@ impl Index {
             "CREATE TABLE IF NOT EXISTS items(id BLOB PRIMARY KEY, data BLOB NOT NULL) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS here(id BLOB PRIMARY KEY, data BLOB NOT NULL) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS meta(name TEXT PRIMARY KEY, data BLOB NOT NULL) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS origins(sid BLOB PRIMARY KEY, path BLOB NOT NULL, size INTEGER, mtime INTEGER, nanos INTEGER) WITHOUT ROWID;",
+             CREATE TABLE IF NOT EXISTS origins(sid BLOB PRIMARY KEY, path BLOB NOT NULL, size INTEGER, mtime INTEGER, nanos INTEGER) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS spots(id BLOB PRIMARY KEY, at REAL NOT NULL, length REAL NOT NULL) WITHOUT ROWID;",
         )?;
         let format: Option<u32> = db.query_row("SELECT data FROM meta WHERE name='format'", [], |r| r.get::<_, Vec<u8>>(0)).optional()?.and_then(|b| read(&b));
         match format {
@@ -67,7 +69,8 @@ impl Index {
             }
             m
         };
-        let mut ix = Index { db, items: HashMap::new(), kids: HashMap::new(), trash: BTreeSet::new(), changes: 1, shared_changes: 0 };
+        let mut ix = Index { db, items: HashMap::new(), kids: HashMap::new(), trash: BTreeSet::new(), changes: 1, shared_changes: 0, spots: HashMap::new() };
+        ix.spots = ix.read_spots();
         for (_, i) in items {
             ix.place(i);
         }
@@ -112,6 +115,27 @@ impl Index {
     }
     pub fn drop_origin(&self, sid: Id) {
         self.run(self.db.execute("DELETE FROM origins WHERE sid=?", [sid.0]));
+    }
+
+    fn read_spots(&self) -> HashMap<Id, (f64, f64)> {
+        let Ok(mut q) = self.db.prepare("SELECT id, at, length FROM spots") else { return HashMap::new() };
+        let Ok(rows) = q.query_map([], |r| Ok((Id(r.get(0)?), (r.get(1)?, r.get(2)?)))) else { return HashMap::new() };
+        rows.flatten().collect()
+    }
+    /// Where someone stopped in a film or recording, and how long that is, in
+    /// seconds.
+    pub fn spot(&self, id: Id) -> Option<(f64, f64)> {
+        self.spots.get(&id).copied()
+    }
+    pub fn set_spot(&mut self, id: Id, spot: Option<(f64, f64)>) {
+        match spot {
+            Some(s) => {
+                self.spots.insert(id, s);
+                self.run(self.db.execute("INSERT OR REPLACE INTO spots VALUES(?,?,?)", params![id.0, s.0, s.1]));
+            }
+            None if self.spots.remove(&id).is_some() => self.run(self.db.execute("DELETE FROM spots WHERE id=?", [id.0])),
+            None => {}
+        }
     }
 
     fn run(&self, r: rusqlite::Result<usize>) {
@@ -275,6 +299,7 @@ impl Index {
     }
 
     pub fn forget(&mut self, id: Id) {
+        self.set_spot(id, None);
         self.unplace(id);
         self.kids.remove(&id);
         self.changes += 1;

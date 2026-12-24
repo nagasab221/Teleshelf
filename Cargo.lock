@@ -3721,9 +3721,10 @@ dependencies = [
 
 [[package]]
 name = "teleshelf"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "anyhow",
+ "arboard",
  "argon2",
  "aws-lc-rs",
  "base64 0.22.1",
@@ -3754,6 +3755,7 @@ dependencies = [
  "ureq",
  "wayland-backend",
  "wayland-client",
+ "wl-clipboard-rs",
  "zeroize",
  "zstd",
 ]

@@ -326,7 +326,10 @@ impl Files {
         let pad = 18.0;
         let w = r.width() - 2.0 * pad;
         let fit = |least: f32| ((w + GAP) / (least + GAP)).floor().max(1.0) as usize;
-        let (nf, nt) = (fit(196.0), fit(148.0));
+        let zoom = app.set.tile;
+        // The words below the picture stay as they are.
+        let card = 50.0 + (CARD - 50.0) * zoom;
+        let (nf, nt) = (fit(196.0), fit(148.0 * zoom));
         let wide = |n: usize| (w - GAP * (n - 1) as f32) / n as f32;
         let (wf, wt) = (wide(nf), wide(nt));
         let rows = std::mem::take(&mut self.rows);
@@ -343,7 +346,7 @@ impl Files {
         }
         let y_new = y;
         if shown > 0 {
-            y += HEAD + CARD + GAP;
+            y += HEAD + card + GAP;
         }
         let y_head = y;
         // Without anything above them it's plain what they are.
@@ -351,14 +354,14 @@ impl Files {
             y += HEAD;
         }
         let y_files = y;
-        let total = y + files.div_ceil(nt) as f32 * (CARD + GAP) + 4.0;
+        let total = y + files.div_ceil(nt) as f32 * (card + GAP) + 4.0;
 
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r));
         c.set_clip_rect(r.intersect(ui.clip_rect()));
         let mut area = egui::ScrollArea::vertical().id_salt(("cards", self.at.0, format!("{:?}", self.page))).auto_shrink(false);
         if let Some(n) = self.scroll_to.take().and_then(|id| rows.iter().position(|r| r.id == id)) {
-            let y = if n < dirs { y_dirs + (n / nf) as f32 * (FOLDER + GAP) } else { y_files + ((n - dirs) / nt) as f32 * (CARD + GAP) };
-            area = area.vertical_scroll_offset((y - r.height() / 2.0 + CARD / 2.0).clamp(0.0, (total - r.height()).max(0.0)));
+            let y = if n < dirs { y_dirs + (n / nf) as f32 * (FOLDER + GAP) } else { y_files + ((n - dirs) / nt) as f32 * (card + GAP) };
+            area = area.vertical_scroll_offset((y - r.height() / 2.0 + card / 2.0).clamp(0.0, (total - r.height()).max(0.0)));
         }
         area.show_viewport(&mut c, |ui, vp| {
             ui.set_height(total);
@@ -371,7 +374,7 @@ impl Files {
                     self.folder_card(e, ui, &t, Rect::from_min_size(o + vec2((n % nf) as f32 * (wf + GAP), y), vec2(wf, FOLDER)), row);
                 }
             }
-            if shown > 0 && seen(y_new, HEAD + CARD) {
+            if shown > 0 && seen(y_new, HEAD + card) {
                 head(ui, y_new, "Added lately");
                 let label = "Show all";
                 let bw = crate::app::widgets::wide(ui, label);
@@ -380,7 +383,7 @@ impl Files {
                 }
                 let ids: Vec<Id> = lately[..shown].iter().map(|r| r.id).collect();
                 for (n, (row, m)) in lately.iter().zip(e.marks(&ids)).enumerate() {
-                    let b = Rect::from_min_size(o + vec2(n as f32 * (wt + GAP), y_new + HEAD), vec2(wt, CARD));
+                    let b = Rect::from_min_size(o + vec2(n as f32 * (wt + GAP), y_new + HEAD), vec2(wt, card));
                     let q = ui.interact(b, EId::unique(("lately", row.id)), Sense::click());
                     self.card(app, e, ui, &t, b, row, m, &q);
                     named(&q, &row.name);
@@ -392,13 +395,13 @@ impl Files {
             if y_files > y_head {
                 head(ui, y_head, "Files");
             }
-            let first = (((vp.top() - y_files) / (CARD + GAP)).floor().max(0.0) as usize * nt).min(files);
-            let last = (((vp.bottom() - y_files) / (CARD + GAP)).ceil().max(0.0) as usize * nt).min(files).max(first);
+            let first = (((vp.top() - y_files) / (card + GAP)).floor().max(0.0) as usize * nt).min(files);
+            let last = (((vp.bottom() - y_files) / (card + GAP)).ceil().max(0.0) as usize * nt).min(files).max(first);
             let part = &rows[dirs + first..dirs + last];
             let ids: Vec<Id> = part.iter().map(|r| r.id).collect();
             for (n, (row, m)) in part.iter().zip(e.marks(&ids)).enumerate() {
                 let n = first + n;
-                let b = Rect::from_min_size(o + vec2((n % nt) as f32 * (wt + GAP), y_files + (n / nt) as f32 * (CARD + GAP)), vec2(wt, CARD));
+                let b = Rect::from_min_size(o + vec2((n % nt) as f32 * (wt + GAP), y_files + (n / nt) as f32 * (card + GAP)), vec2(wt, card));
                 let q = ui.interact(b, EId::unique(("row", row.id)), Sense::click_and_drag());
                 self.card(app, e, ui, &t, b, row, m, &q);
                 self.row_events(e, ui, &q, &t, row, m);

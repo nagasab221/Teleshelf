@@ -18,6 +18,7 @@ pub mod single;
 pub mod tg;
 pub mod update;
 pub mod video;
+pub mod wallpaper;
 
 /// Temp folders for tests, on the disk: `/tmp` is often in memory, and these
 /// tests write a lot.

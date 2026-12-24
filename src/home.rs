@@ -57,6 +57,8 @@ pub struct Settings {
     pub muted: bool,
     /// Of music and recordings.
     pub speed: f64,
+    /// How large photos and cards are: 1 is as usual.
+    pub tile: f32,
     /// How a folder or page is sorted, if not as usual, and whether downwards.
     pub sorts: std::collections::BTreeMap<String, (SortBy, bool)>,
 }
@@ -189,7 +191,7 @@ pub enum View {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { channel: 0, channel_title: String::new(), bot: String::new(), folder: home().join("Teleshelf"), folder_on: true, limits: Limits::default(), light: false, night: Theme::Night, day: Theme::Day, accent: 0, back: Back::Pattern, back_dim: 35, back_blur: false, changed: 0, look: Look::Chat, view: View::Chat, about: true, tray: true, autostart: true, menu: true, lock_after: 60, size: (1180.0, 760.0), side: 228.0, updates: true, version: String::new(), paused: false, volume: 100.0, muted: false, speed: 1.0, sorts: Default::default() }
+        Settings { channel: 0, channel_title: String::new(), bot: String::new(), folder: home().join("Teleshelf"), folder_on: true, limits: Limits::default(), light: false, night: Theme::Night, day: Theme::Day, accent: 0, back: Back::Pattern, back_dim: 35, back_blur: false, changed: 0, look: Look::Chat, view: View::Chat, about: true, tray: true, autostart: true, menu: true, lock_after: 60, size: (1180.0, 760.0), side: 228.0, updates: true, version: String::new(), paused: false, volume: 100.0, muted: false, speed: 1.0, tile: 1.0, sorts: Default::default() }
     }
 }
 

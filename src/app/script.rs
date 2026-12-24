@@ -58,7 +58,7 @@ impl Script {
         let what = w.next().unwrap_or("");
         let rest = l.split_once(' ').map_or("", |r| r.1);
         let n: Vec<f32> = w.clone().map_while(|x| x.parse().ok()).collect();
-        let mods = |l: &str| Modifiers { ctrl: l.contains("ctrl"), command: l.contains("ctrl"), shift: l.contains("shift"), ..Default::default() };
+        let mods = |l: &str| Modifiers { ctrl: l.contains("ctrl"), command: l.contains("ctrl"), shift: l.contains("shift"), alt: l.contains("alt"), ..Default::default() };
         match what {
             "times" => {
                 self.times.sort_by(f32::total_cmp);
@@ -84,6 +84,22 @@ impl Script {
             "mem" => eprintln!("{rest}: {} MB", std::fs::read_to_string("/proc/self/statm").ok().and_then(|s| s.split(' ').nth(1)?.parse::<u64>().ok()).unwrap_or(0) * 4 / 1024),
             "say" => eprintln!("{rest}: {}", self.place),
             "tell" => eprintln!("{rest}: {:?}", self.cursor),
+            "extra" => {
+                let button = if rest == "on" { PointerButton::Extra2 } else { PointerButton::Extra1 };
+                for pressed in [true, false] {
+                    raw.events.push(Event::PointerButton { pos: self.at, button, pressed, modifiers: Default::default() });
+                }
+            }
+            "copy" => raw.events.push(Event::Copy),
+            "paste" => raw.events.push(Event::Paste("x".into())),
+            // Ctrl+V with something egui doesn't know.
+            "strange" => {
+                let modifiers = mods("ctrl");
+                raw.events.push(Event::ModifiersChanged(modifiers));
+                raw.events.push(Event::Key { key: Key::V, physical_key: None, pressed: false, repeat: false, modifiers });
+                raw.events.push(Event::ModifiersChanged(Modifiers::NONE));
+            }
+            "zoom" => raw.events.push(Event::Zoom(n[0])),
             "wait" => self.until = Some(Instant::now() + Duration::from_millis(n[0] as u64)),
             "move" => {
                 self.at = pos2(n[0], n[1]);

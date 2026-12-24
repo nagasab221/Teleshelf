@@ -46,6 +46,15 @@ impl Engine {
         None
     }
 
+    /// The original of a file, for other programs. Looks at the disk.
+    pub fn original(&self, id: Id) -> Option<PathBuf> {
+        let pending = self.st.lock().here.get(&id).and_then(|h| h.pending.as_ref()).and_then(|p| match &p.source {
+            Source::File { path, .. } => Some(path.clone()),
+            _ => None,
+        });
+        pending.filter(|p| p.is_file()).or_else(|| self.origin(&self.content(id)?))
+    }
+
     /// Whether the original was there when it was last looked at.
     pub(super) fn is_near(&self, sid: Id) -> bool {
         self.near.lock().contains(&sid)

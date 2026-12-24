@@ -334,9 +334,9 @@ impl Sounds {
         std::thread::Builder::new().name("mpv sound".into()).spawn(move || run(&s, None)).map_err(|_| "Playing couldn't be started.")?;
         Ok(Sounds(sh))
     }
-    pub fn play(&self, feed: Arc<dyn Feed>, volume: f64, muted: bool, speed: f64) -> Player {
+    pub fn play(&self, feed: Arc<dyn Feed>, start: f64, volume: f64, muted: bool, speed: f64) -> Player {
         self.0.say(Say::Set(c"speed", format!("{speed:.2}")));
-        self.0.play(feed, 0.0, volume, muted)
+        self.0.play(feed, start, volume, muted)
     }
 }
 

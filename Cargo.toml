@@ -1,6 +1,6 @@
 [package]
 name = "teleshelf"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 description = "Teleshelf: encrypted files in your own private Telegram channel, as an app and a folder"
 license = "MIT"
@@ -42,10 +42,12 @@ zeroize = { version = "1", features = ["derive"] }
 zstd = "0.13"
 libloading = "0.9.1"
 trash = "5.4"
+arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 fuser = "0.23"
 ksni = "0.3"
+wl-clipboard-rs = "0.9.5"
 secret-service = { version = "6", default-features = false, features = ["rt-default", "crypto-rust"] }
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }

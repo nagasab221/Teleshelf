@@ -784,6 +784,13 @@ impl Engine {
     pub fn set_look(&self, id: Id, look: Option<(u8, u8)>) {
         self.change().st.index.edit(id, true, |i| i.look = look);
     }
+    /// Keeps in mind where someone stopped in something of this length, in
+    /// seconds. Not at its very beginning or end.
+    pub fn stopped_at(&self, id: Id, at: f64, length: f64) {
+        let end = (length * 0.03).clamp(5.0, 30.0);
+        let spot = (at >= 10.0 && at < length - end).then_some((at, length));
+        self.st.lock().index.set_spot(id, spot);
+    }
     pub fn set_modified(&self, id: Id, at: i64) {
         self.change().st.index.edit(id, true, |i| i.modified = at);
     }

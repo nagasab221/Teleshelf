@@ -20,6 +20,7 @@ Encrypted cloud storage in your own private Telegram channel, as a Linux app and
 
 **Files**
 - Drag and drop, search, sorting, trash, duplicates, first pages of PDFs
+- Copy pictures and files to other programs, and paste files or screenshots with Ctrl+V
 - Copy a folder once, or keep it synced: new and changed files go up by themselves
 - The shelf as a folder, `~/Teleshelf`, and entries in Dolphin's right-click menu (both optional)
 - Files that are still on your PC open from there, without a download
@@ -28,6 +29,7 @@ Encrypted cloud storage in your own private Telegram channel, as a Linux app and
 **Playing**
 - Videos play in the window, with a smaller 720p version for slow connections
 - Music and recordings with a playlist and speed from 0.5× to 2×
+- Long ones go on where you stopped
 
 **Safety**
 - A recovery key opens the shelf on any computer, also with a new bot
