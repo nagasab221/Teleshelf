@@ -11,7 +11,7 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// How long the kernel may rely on what it was told.
@@ -25,6 +25,8 @@ const NOTE: &str = "Start Teleshelf to see your files.txt";
 pub struct Mount {
     session: Option<BackgroundSession>,
     at: std::path::PathBuf,
+    shut: Arc<AtomicBool>,
+    used: Arc<AtomicU64>,
 }
 
 impl Mount {
@@ -57,12 +59,14 @@ impl Mount {
         c.clone_fd = true;
         // SAFETY: these can't fail.
         let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
-        let fs = Fs(Arc::new(Inner { e: engine, rt: tokio::runtime::Handle::current(), inos: Mutex::new(Inos { of: HashMap::from([(Id::ROOT, 1)]), ids: HashMap::from([(1, Id::ROOT)]), next: 2 }), handles: Default::default(), next: AtomicU64::new(1), uid, gid, began: SystemTime::now() }));
+        let shut = Arc::new(AtomicBool::new(false));
+        let used = Arc::new(AtomicU64::new(0));
+        let fs = Fs(Arc::new(Inner { e: engine, shut: shut.clone(), used: used.clone(), rt: tokio::runtime::Handle::current(), inos: Mutex::new(Inos { of: HashMap::from([(Id::ROOT, 1)]), ids: HashMap::from([(1, Id::ROOT)]), next: 2 }), handles: Default::default(), next: AtomicU64::new(1), uid, gid, began: SystemTime::now() }));
         let session = Some(spawn_mount(fs, at, &c)?);
         // While Teleshelf isn't running, saving here should fail, rather than
         // seem to work and go nowhere. Done now, it holds after a crash too.
         writable(&bare, false);
-        Ok((Mount { session, at: at.into() }, aside))
+        Ok((Mount { session, at: at.into(), shut, used }, aside))
     }
 
     /// Takes the bare folder away, if there's nothing in it.
@@ -72,6 +76,18 @@ impl Mount {
         }
         let _ = std::fs::remove_file(at.join(NOTE));
         let _ = std::fs::remove_dir(at);
+    }
+
+    /// While the passcode is asked for, nothing in the folder can be listed or
+    /// opened. Programs that have a file open already can finish, so that
+    /// nothing half saved is lost.
+    pub fn shut(&self, on: bool) {
+        self.shut.store(on, Relaxed);
+    }
+
+    /// When a program last opened or saved something in it.
+    pub fn used(&self) -> SystemTime {
+        time(self.used.load(Relaxed) as i64)
     }
 
     pub fn at(&self) -> &Path {
@@ -106,6 +122,8 @@ struct Inos {
 
 struct Inner {
     e: Arc<Engine>,
+    shut: Arc<AtomicBool>,
+    used: Arc<AtomicU64>,
     rt: tokio::runtime::Handle,
     inos: Mutex<Inos>,
     handles: Mutex<HashMap<u64, Arc<Handle>>>,
@@ -154,6 +172,9 @@ impl Inner {
             i.next
         })
     }
+    fn open_now(&self) -> Result<(), Errno> {
+        if self.shut.load(Relaxed) { Err(Errno::EACCES) } else { Ok(()) }
+    }
     fn id(&self, ino: INodeNo) -> Result<Id, Errno> {
         self.inos.lock().ids.get(&ino.0).copied().ok_or(Errno::ENOENT)
     }
@@ -161,6 +182,9 @@ impl Inner {
         self.handles.lock().get(&fh.0).cloned().ok_or(Errno::EBADF)
     }
     fn keep(&self, h: Handle) -> FileHandle {
+        if matches!(h, Handle::File { .. }) {
+            self.used.store(now() as u64, Relaxed);
+        }
         let n = self.next.fetch_add(1, Relaxed);
         self.handles.lock().insert(n, Arc::new(h));
         FileHandle(n)
@@ -276,6 +300,7 @@ impl Filesystem for Fs {
 
     fn lookup(&self, _: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         let s = &self.0;
+        tri!(reply, s.open_now());
         let a = tri!(reply, s.id(parent).and_then(|p| s.child(p, name)).and_then(|id| s.attr(id)));
         reply.entry(&TTL, &a, Generation(0));
     }
@@ -288,6 +313,9 @@ impl Filesystem for Fs {
 
     fn setattr(&self, _: &Request, ino: INodeNo, c: SetAttr, fh: Option<FileHandle>, _: bool, reply: ReplyAttr) {
         let s = self.0.clone();
+        if fh.is_none() {
+            tri!(reply, s.open_now());
+        }
         let id = tri!(reply, s.id(ino));
         let mtime = c.mtime.map(|t| match t {
             TimeOrNow::SpecificTime(t) => t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64),
@@ -313,6 +341,7 @@ impl Filesystem for Fs {
 
     fn mkdir(&self, _: &Request, parent: INodeNo, name: &OsStr, _: Mode, _: Mode, _: Owner, _: &[SecurityContext<'_>], reply: ReplyEntry) {
         let s = &self.0;
+        tri!(reply, s.open_now());
         let p = tri!(reply, s.id(parent));
         let name = tri!(reply, name.to_str().ok_or(Errno::EINVAL));
         if s.e.look(|ix| ix.child(p, name).is_some()) {
@@ -325,6 +354,7 @@ impl Filesystem for Fs {
 
     fn unlink(&self, _: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
         let s = &self.0;
+        tri!(reply, s.open_now());
         let id = tri!(reply, s.id(parent).and_then(|p| s.child(p, name)));
         if s.e.look(|ix| ix.is_dir(id)) {
             return reply.error(Errno::EISDIR);
@@ -335,6 +365,7 @@ impl Filesystem for Fs {
 
     fn rmdir(&self, _: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
         let s = &self.0;
+        tri!(reply, s.open_now());
         let id = tri!(reply, s.id(parent).and_then(|p| s.child(p, name)));
         let (dir, n) = s.e.look(|ix| (ix.is_dir(id), ix.child_count(id)));
         match (dir, n) {
@@ -347,6 +378,7 @@ impl Filesystem for Fs {
 
     fn rename(&self, _: &Request, parent: INodeNo, name: &OsStr, newparent: INodeNo, newname: &OsStr, flags: RenameFlags, _: Option<Owner>, reply: ReplyEmpty) {
         let s = &self.0;
+        tri!(reply, s.open_now());
         let (a, b) = (tri!(reply, s.id(parent)), tri!(reply, s.id(newparent)));
         tri!(reply, s.rename(a, name, b, newname, flags));
         reply.ok();
@@ -354,6 +386,7 @@ impl Filesystem for Fs {
 
     fn open(&self, _: &Request, ino: INodeNo, flags: OpenFlags, _: bool, reply: ReplyOpen) {
         let s = &self.0;
+        tri!(reply, s.open_now());
         let id = tri!(reply, s.id(ino));
         tri!(reply, s.attr(id));
         let fh = s.keep(Handle::File { ino: ino.0, work: Default::default(), last: AtomicU64::new(0), run: AtomicU64::new(0), append: flags.0 & libc::O_APPEND != 0 });
@@ -362,6 +395,7 @@ impl Filesystem for Fs {
 
     fn create(&self, _: &Request, parent: INodeNo, name: &OsStr, _: Mode, _: Mode, flags: OpenFlags, _: bool, _: Owner, _: &[SecurityContext<'_>], reply: ReplyCreate) {
         let s = &self.0;
+        tri!(reply, s.open_now());
         let p = tri!(reply, s.id(parent));
         let name = tri!(reply, name.to_str().ok_or(Errno::EINVAL));
         let (id, w) = tri!(reply, s.e.create(p, name).map_err(Errno::from));
@@ -394,6 +428,7 @@ impl Filesystem for Fs {
         let s = self.0.clone();
         let h = tri!(reply, s.handle(fh));
         let Handle::File { work, append, .. } = &*h else { return reply.error(Errno::EISDIR) };
+        s.used.store(now() as u64, Relaxed);
         let append = *append;
         if let Ok(g) = work.try_lock()
             && let Some(w) = &*g
@@ -447,6 +482,7 @@ impl Filesystem for Fs {
 
     fn opendir(&self, _: &Request, ino: INodeNo, _: OpenFlags, reply: ReplyOpen) {
         let s = &self.0;
+        tri!(reply, s.open_now());
         let id = tri!(reply, s.id(ino));
         if !s.e.look(|ix| id == Id::ROOT || ix.is_dir(id)) {
             return reply.error(Errno::ENOTDIR);
@@ -479,5 +515,55 @@ impl Filesystem for Fs {
         let free = self.0.e.disk_free() / 4096;
         let used = self.0.e.used() / 4096;
         reply.statfs(used + free, free, free, 0, 0, 4096, 255, 4096);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::RecoveryKey;
+    use crate::engine::Limits;
+    use crate::remote::Remote;
+
+    /// With a real folder, where the system has them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_shut_folder_shows_nothing_but_lets_programs_finish() {
+        if !Path::new("/dev/fuse").exists() {
+            return;
+        }
+        let d = crate::test_dir();
+        let fake = crate::fake::Fake::new(d.path().join("channel"));
+        let e = Engine::open(&d.path().join("shelf"), &RecoveryKey::new_random(), Remote::Fake(fake), 1, Limits::default(), 3).unwrap();
+        e.start();
+        let at = d.path().join("folder");
+        let (e2, at2) = (e.clone(), at.clone());
+        let (m, _) = tokio::task::spawn_blocking(move || Mount::new(e2, &at2)).await.unwrap().unwrap();
+        tokio::task::spawn_blocking(move || {
+            use std::io::Write;
+            assert_eq!(m.used(), UNIX_EPOCH);
+            std::fs::write(at.join("a.txt"), "hello").unwrap();
+            assert!(m.used().elapsed().unwrap() < Duration::from_secs(5));
+            let mut open = File::create(at.join("b.txt")).unwrap();
+            open.write_all(b"one ").unwrap();
+            m.shut(true);
+            let no = |r: io::Result<()>| assert_eq!(r.unwrap_err().raw_os_error(), Some(libc::EACCES));
+            no(std::fs::read_dir(&at).map(|_| ()));
+            no(File::open(at.join("a.txt")).map(|_| ()));
+            no(std::fs::write(at.join("c.txt"), "x"));
+            no(std::fs::remove_file(at.join("a.txt")));
+            no(std::fs::rename(at.join("a.txt"), at.join("d.txt")));
+            open.write_all(b"two").unwrap();
+            drop(open);
+            m.shut(false);
+            assert_eq!(std::fs::read_to_string(at.join("b.txt")).unwrap(), "one two");
+            assert_eq!(std::fs::read_to_string(at.join("a.txt")).unwrap(), "hello");
+            assert_eq!(std::fs::read_dir(&at).unwrap().count(), 2);
+            drop(m);
+            Mount::forget(&at);
+            assert!(!at.exists());
+        })
+        .await
+        .unwrap();
+        e.stop(Duration::from_secs(5)).await;
     }
 }

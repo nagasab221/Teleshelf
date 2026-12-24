@@ -179,7 +179,7 @@ pub enum Act {
     /// Shows a file in the folder it's in.
     Find(Id),
     Open(Id),
-    Select(Id, Modifiers),
+Pick(Id, bool),
     Only(Id),
     Reveal(Id),
     /// In the program meant for it.
@@ -239,6 +239,8 @@ pub struct Files {
     pub page: Page,
     search: String,
     sel: HashSet<Id>,
+    /// Choosing several: a click chooses instead of opening.
+    picking: bool,
     anchor: Option<Id>,
     sort: Option<(Col, bool)>,
     rows: Vec<Row>,
@@ -315,6 +317,14 @@ impl Files {
         self.viewer = None;
         self.sel.clear();
     }
+    /// The window is locked: what's open in front of the files goes.
+    pub fn cover(&mut self) {
+        self.drawer = false;
+        self.viewer = None;
+        self.dialog = None;
+        self.dragging = None;
+        self.sel.clear();
+    }
     pub fn viewed(&mut self, ctx: &egui::Context, id: Id, img: Option<egui::ColorImage>) {
         if let Some(v) = &mut self.viewer {
             v.got(ctx, id, img);
@@ -333,6 +343,7 @@ impl Files {
             self.page = Page::Shelf;
         }
         self.refresh(app, &e, ui.ctx());
+        self.picking &= !self.sel.is_empty();
         let t = app.t;
 
         let rail = Rect::from_min_max(full.min, pos2(full.left() + 68.0, full.bottom()));
@@ -570,25 +581,22 @@ impl Files {
                 self.sort = None;
             }
             Act::Only(id) => {
+                self.picking = false;
                 self.sel = [id].into();
                 self.anchor = Some(id);
             }
-            Act::Select(id, m) => {
-                if m.shift
-                    && let Some(a) = self.anchor.and_then(|a| self.rows.iter().position(|r| r.id == a))
-                    && let Some(b) = self.rows.iter().position(|r| r.id == id)
+            Act::Pick(id, range) => {
+                self.picking = true;
+                let at = |id: Id| self.rows.iter().position(|r| r.id == id);
+                if range
+                    && let (Some(a), Some(b)) = (self.anchor.and_then(at), at(id))
                 {
-                    if !m.command {
-                        self.sel.clear();
-                    }
                     self.sel.extend(self.rows[a.min(b)..=a.max(b)].iter().map(|r| r.id));
-                } else if m.command {
+                } else {
                     if !self.sel.remove(&id) {
                         self.sel.insert(id);
                     }
                     self.anchor = Some(id);
-                } else {
-                    self.act(app, e, Act::Only(id));
                 }
             }
             Act::Open(id) => {
@@ -596,6 +604,9 @@ impl Files {
                 if i.trashed != 0 {
                     return;
                 }
+                // The arrow keys go on from here.
+                self.sel.clear();
+                self.anchor = Some(id);
                 if i.is_dir() {
                     return self.act(app, e, Act::Go(id));
                 }
@@ -611,7 +622,7 @@ impl Files {
             }
             Act::Outside(id) => self.open_outside(app, e, id),
             Act::Reveal(id) => {
-                let Some(p) = self.outside(app, e, id) else { return app.say("Turn on the folder in the settings to see it in your file manager.") };
+                let Some(p) = self.outside(app, e, id).filter(|_| app.set.folder_on) else { return app.say("Turn on the folder in the settings to see it in your file manager.") };
                 reveal(&p);
             }
             Act::Copy(ids) => {
@@ -680,14 +691,14 @@ impl Files {
 
     /// Where a file is in the folder on this computer.
     fn outside(&self, app: &App, e: &Engine, id: Id) -> Option<std::path::PathBuf> {
-        app.shelf.as_ref()?.mount.as_ref()?;
-        Some(app.set.folder.join(e.look(|ix| ix.path(id))))
+        let m = app.shelf.as_ref()?.mount.as_ref()?;
+        Some(m.at().join(e.look(|ix| ix.path(id))))
     }
 
     pub fn open_outside(&self, app: &mut App, e: &Engine, id: Id) {
         match self.outside(app, e, id) {
             Some(p) => super::open_outside(p),
-            None => app.say("Turn on the folder in the settings to open files with other programs."),
+            None => app.open_later(id),
         }
     }
 
@@ -713,6 +724,7 @@ impl Files {
         }
         if hit(M::CTRL, Key::A) {
             self.sel = self.rows.iter().map(|r| r.id).collect();
+            self.picking = true;
         }
         if hit(M::CTRL | M::SHIFT, Key::N) {
             self.acts.push(Act::NewFolder);
@@ -896,7 +908,7 @@ impl Files {
                 } else {
                     let (i, s) = &all[k - 1];
                     self.chat_line(ui, &t, rect, &q, i.id, &i.name, show::folder(i), i.pinned, s, i.added, here && top == Some(i.id));
-                    self.folder_menu(&q, &t, i, app.shelf.as_ref().is_some_and(|s| s.mount.is_some()));
+                    self.folder_menu(&q, &t, i, app.shows_folder());
                 }
             }
         });
@@ -1180,7 +1192,7 @@ impl Files {
         if shelf {
             let q = icon_button(ui, &t, place(34.0), Ic::Dots, "More", t.sub);
             let here = e.look(|ix| ix.get(self.at.0).cloned());
-            let mounted = app.shelf.as_ref().is_some_and(|s| s.mount.is_some());
+            let mounted = app.shows_folder();
             let mut a = None;
             egui::Popup::menu(&q).show(|ui| {
                 for (i, name, x) in [(Ic::Folder, "New folder", Act::NewFolder), (Ic::Clip, "Add files…", Act::AddFiles), (Ic::Pack, "Add a folder…", Act::AddFolder)] {
@@ -1423,21 +1435,17 @@ impl Files {
                 if target {
                     p.rect_stroke(b, 15.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
                 }
-                badge(p, pos2(b.left() + 16.0, b.center().y), 22.0, d.look.0, d.look.1);
+                if !self.picking {
+                    badge(p, pos2(b.left() + 16.0, b.center().y), 22.0, d.look.0, d.look.1);
+                }
                 let n = text(p, pos2(b.left() + 32.0, b.center().y), Align2::LEFT_CENTER, &d.name, 13.0, W::M, t.ink, 170.0);
                 if d.parts > 0 {
                     text(p, pos2(n.right() + 6.0, b.center().y + 0.5), Align2::LEFT_CENTER, &d.parts.to_string(), 12.0, W::N, t.sub, 60.0);
                 }
-                if q.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                self.row_events(ui, &q, t, d, Marks::default());
+                if self.picking {
+                    self.pick_box(ui, t, pos2(b.left() + 16.0, b.center().y), d.id, &d.name, false);
                 }
-                named(&q, &d.name);
-                if q.clicked() {
-                    let m = ui.input(|i| i.modifiers);
-                    self.acts.push(if m.command || m.shift { Act::Select(d.id, m) } else { Act::Go(d.id) });
-                }
-                self.row_drag(&q, d.id);
-                self.menu(&q, t, d, Marks::default());
             }
         });
         h + 1.0
@@ -1598,19 +1606,52 @@ impl Files {
         }
     }
 
+    /// A click opens. While choosing it chooses, as it does in the trash,
+    /// where nothing can be opened.
+    fn row_click(&mut self, ui: &Ui, q: &Response, id: Id) {
+        if !q.clicked() {
+            return;
+        }
+        let m = ui.input(|i| i.modifiers);
+        if self.picking || m.command || m.shift || self.page == Page::Trash {
+            self.acts.push(Act::Pick(id, m.shift));
+        } else if !q.double_clicked() {
+            // The second click of two would open whatever is there by then.
+            self.acts.push(Act::Open(id));
+        }
+    }
+
     fn row_events(&mut self, ui: &Ui, q: &Response, t: &Th, r: &Row, m: Marks) {
         named(q, &r.name);
-        if q.double_clicked() {
-            self.acts.push(Act::Only(r.id));
-            self.acts.push(Act::Open(r.id));
-        } else if q.clicked() {
-            self.acts.push(Act::Select(r.id, ui.input(|i| i.modifiers)));
-        }
-        if q.secondary_clicked() && !self.sel.contains(&r.id) {
-            self.acts.push(Act::Only(r.id));
-        }
+        self.row_click(ui, q, r.id);
         self.row_drag(q, r.id);
         self.menu(q, t, r, m);
+    }
+
+    /// Whether the box to choose something with is there: under the pointer,
+    /// and everywhere while choosing.
+    fn boxed(&self, ui: &Ui, area: Rect) -> bool {
+        self.picking || self.dragging.is_none() && over(ui, area)
+    }
+
+    /// The box itself. After what it's on, so that it gets its clicks.
+    fn pick_box(&mut self, ui: &Ui, t: &Th, c: egui::Pos2, id: Id, name: &str, on_picture: bool) {
+        // Not a stop for the Tab key: the keyboard has its own ways.
+        let q = ui.interact(Rect::from_center_size(c, vec2(30.0, 30.0)), EId::unique(("pick", id)), Sense::CLICK);
+        named(&q, &format!("Choose {name}"));
+        let on = self.sel.contains(&id);
+        let b = Rect::from_center_size(c, vec2(18.0, 18.0));
+        let p = ui.painter();
+        if on {
+            p.rect_filled(b, 5.0, t.button);
+            check(p, c, 8.0, Th::ON);
+        } else {
+            let (fill, edge) = if on_picture { (Color32::from_black_alpha(110), Color32::WHITE) } else { (t.field, t.sub) };
+            p.rect(b, 5.0, fill, Stroke::new(1.6, if q.hovered() { t.accent } else { edge }), StrokeKind::Inside);
+        }
+        if q.clicked() {
+            self.acts.push(Act::Pick(id, ui.input(|i| i.modifiers.shift)));
+        }
     }
 
     fn menu(&mut self, q: &Response, t: &Th, r: &Row, m: Marks) {
@@ -1717,27 +1758,25 @@ impl Files {
         let on = self.sel.contains(&row.id);
         let fill = self.bubble_fill(ui, t, &q, on);
         bubble(ui.painter(), r, fill, tail);
-        self.file_disc(ui, t, pos2(r.left() + 32.0, r.center().y), 42.0, row, on);
+        self.file_disc(ui, t, pos2(r.left() + 32.0, r.center().y), 42.0, row);
         let p = ui.painter();
         let x = r.left() + 63.0;
         let edge = self.stamp(p, pos2(r.right() - 11.0, r.bottom() - 14.0), t, &when, m);
-        text(p, pos2(x, r.top() + 20.0), Align2::LEFT_CENTER, &row.name, 13.5, W::M, t.ink, r.right() - 12.0 - x);
+        let boxed = self.boxed(ui, r);
+        text(p, pos2(x, r.top() + 20.0), Align2::LEFT_CENTER, &row.name, 13.5, W::M, t.ink, r.right() - if boxed { 34.0 } else { 12.0 } - x);
         text(p, pos2(x, r.top() + 39.0), Align2::LEFT_CENTER, &s, 12.5, W::N, [t.sub, t.link, t.warn][how as usize], edge - x - 4.0);
         self.row_events(ui, &q, t, row, m);
+        if boxed {
+            self.pick_box(ui, t, pos2(r.right() - 18.0, r.top() + 18.0), row.id, &row.name, false);
+        }
         if how == 2 {
             q.on_hover_text(s);
         }
     }
 
-    /// The round picture of a file: its kind, how far it is, or that it's
-    /// chosen.
-    fn file_disc(&self, ui: &Ui, t: &Th, c: egui::Pos2, size: f32, row: &Row, on: bool) {
+    /// The round picture of a file: its kind, or how far it is.
+    fn file_disc(&self, ui: &Ui, t: &Th, c: egui::Pos2, size: f32, row: &Row) {
         let p = ui.painter();
-        if on {
-            p.circle_filled(c, size / 2.0, t.button);
-            check(p, c, size * 0.42, Th::ON);
-            return;
-        }
         if row.dir {
             return badge(p, c, size, row.look.0, row.look.1);
         }
@@ -1758,6 +1797,8 @@ impl Files {
     /// A picture in a frame, or what stands for it until it's there.
     #[allow(clippy::too_many_arguments)]
     fn tile(&mut self, app: &App, e: &Arc<Engine>, ui: &Ui, t: &Th, r: Rect, row: &Row, round: CornerRadius, big: bool) {
+        // Next to the box, if that's there.
+        let left = if self.boxed(ui, r) { 32.0 } else { 6.0 };
         let p = ui.painter();
         match self.pics.get(e, &app.rt, ui.ctx(), row.id, row.sid) {
             Some(x) => picture(p, &x, r, round),
@@ -1774,7 +1815,7 @@ impl Files {
             if row.facts.length > 0 {
                 let s = show::length(row.facts.length / 1000);
                 let g = line(p, &s, 11.5, W::M, Color32::WHITE, 90.0);
-                let b = Rect::from_min_size(r.min + vec2(6.0, 6.0), vec2(g.size().x + 12.0, 18.0));
+                let b = Rect::from_min_size(r.min + vec2(left, 6.0), vec2(g.size().x + 12.0, 18.0));
                 p.rect_filled(b, 9.0, Color32::from_black_alpha(150));
                 text(p, b.center(), Align2::CENTER_CENTER, &s, 11.5, W::M, Color32::WHITE, 90.0);
             }
@@ -1814,7 +1855,7 @@ impl Files {
         self.tile(app, e, ui, t, r, row, 12.0.into(), true);
         if self.sel.contains(&row.id) {
             chosen(ui.painter(), r, t);
-        } else if q.hovered() {
+        } else if over(ui, r) {
             ui.painter().rect_filled(r, 12.0, Color32::from_white_alpha(10));
         }
         self.pill(ui.painter(), r, &show::local(row.added).clock(), m);
@@ -1823,6 +1864,9 @@ impl Files {
             self.trouble(ui.painter(), r, &s);
         }
         self.row_events(ui, &q, t, row, m);
+        if self.boxed(ui, r) {
+            self.pick_box(ui, t, r.min + vec2(17.0, 17.0), row.id, &row.name, true);
+        }
         q.on_hover_text(format!("{}\n{s}", row.name));
     }
 
@@ -1843,11 +1887,14 @@ impl Files {
             self.tile(app, e, ui, t, b, row, round, false);
             if self.sel.contains(&row.id) {
                 chosen(ui.painter(), b, t);
-            } else if q.hovered() {
+            } else if over(ui, b) {
                 ui.painter().rect_filled(b, round, Color32::from_white_alpha(14));
             }
             let m = marks[&row.id];
             self.row_events(ui, &q, t, row, m);
+            if self.boxed(ui, b) {
+                self.pick_box(ui, t, b.min + vec2(17.0, 17.0), row.id, &row.name, true);
+            }
             let (s, how) = self.told(row, m);
             if how == 2 {
                 icon(ui.painter(), Ic::Warn, b.center(), 26.0, DARK.warn);
@@ -1914,7 +1961,7 @@ impl Files {
                 let row = &rows[k];
                 let (b, q) = ui.allocate_exact_size(vec2(r.width(), h), Sense::click_and_drag());
                 let on = self.sel.contains(&row.id);
-                let glow = ui.ctx().animate_bool_with_time(q.id, q.hovered() || q.has_focus(), 0.08);
+                let glow = ui.ctx().animate_bool_with_time(q.id, over(ui, b) || q.has_focus(), 0.08);
                 let p = ui.painter();
                 p.rect_filled(b, 0.0, if on { t.pick() } else { mix(t.bg, t.ink, glow * 0.04) });
                 p.hline(b.x_range(), b.bottom() - 0.5, Stroke::new(1.0, mix(t.bg, t.line, 0.55)));
@@ -1922,7 +1969,10 @@ impl Files {
                     self.drop_on = Some(row.id);
                     p.rect_stroke(b.shrink(1.0), 6.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
                 }
-                self.file_disc(ui, &t, pos2(b.left() + 27.0, b.center().y), 24.0, row, on);
+                let boxed = self.boxed(ui, b);
+                if !boxed {
+                    self.file_disc(ui, &t, pos2(b.left() + 27.0, b.center().y), 24.0, row);
+                }
                 let p = ui.painter();
                 let x = b.left() + 48.0;
                 let max = x_size - 84.0 - x;
@@ -1964,6 +2014,9 @@ impl Files {
                     }
                 }
                 self.row_events(ui, &q, &t, row, m);
+                if boxed {
+                    self.pick_box(ui, &t, pos2(b.left() + 27.0, b.center().y), row.id, &row.name, false);
+                }
                 if let Some(Going2::Failed(f)) = self.moving.get(&row.id).map(|x| &x.state) {
                     q.on_hover_text(f);
                 }
@@ -2059,12 +2112,15 @@ impl Files {
                             let m = e.marks(&[row.id])[0];
                             if self.sel.contains(&row.id) {
                                 chosen(ui.painter(), b, &t);
-                            } else if q.hovered() {
+                            } else if over(ui, b) {
                                 let f = Rect::from_min_max(pos2(b.left(), b.bottom() - 26.0), b.max);
                                 ui.painter().rect_filled(f, CornerRadius { sw: 5, se: 5, ..Default::default() }, Color32::from_black_alpha(150));
                                 text(ui.painter(), pos2(f.left() + 7.0, f.center().y), Align2::LEFT_CENTER, &row.name, 11.5, W::N, Color32::WHITE, f.width() - 14.0);
                             }
                             self.row_events(ui, &q, &t, row, m);
+                            if self.boxed(ui, b) {
+                                self.pick_box(ui, &t, b.min + vec2(17.0, 17.0), row.id, &row.name, true);
+                            }
                         }
                     }
                     _ => {}
@@ -2342,7 +2398,7 @@ impl Files {
             }
             y += 42.0;
         }
-        if app.shelf.as_ref().is_some_and(|s| s.mount.is_some()) && button_at(ui, &t, Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 36.0)), "Show in file manager", Kind::Soft, true).clicked() {
+        if app.shows_folder() && button_at(ui, &t, Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 36.0)), "Show in file manager", Kind::Soft, true).clicked() {
             super::open_outside(app.set.folder.join(e.look(|ix| ix.path(folder))));
         }
     }
@@ -2565,9 +2621,11 @@ pub fn play(p: &Painter, c: egui::Pos2, k: f32, ink: Color32) {
 fn chosen(p: &Painter, r: Rect, t: &Th) {
     p.rect_filled(r, 5.0, t.button.gamma_multiply(0.35));
     p.rect_stroke(r, 5.0, Stroke::new(2.5, t.accent), StrokeKind::Inside);
-    let c = pos2(r.right() - 15.0, r.bottom() - 15.0);
-    p.circle_filled(c, 9.0, t.button);
-    check(p, c, 5.0, Th::ON);
+}
+
+/// Under the pointer, also where something else on it is.
+pub fn over(ui: &Ui, r: Rect) -> bool {
+    ui.is_enabled() && ui.rect_contains_pointer(r)
 }
 
 /// Opens the file manager with this file chosen.

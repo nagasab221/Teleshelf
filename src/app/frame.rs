@@ -17,7 +17,8 @@ fn maximized(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.viewport().maximized.unwrap_or(false))
 }
 
-pub fn bar(ui: &mut Ui, t: &Th, r: Rect, title: &str) {
+/// Whether the lock on it was clicked; it's there if there's a passcode.
+pub fn bar(ui: &mut Ui, t: &Th, r: Rect, title: &str, lock: bool) -> bool {
     let max = maximized(ui.ctx());
     ui.painter().rect_filled(r, 0.0, t.bar);
     // First, so that the buttons on it get their clicks.
@@ -27,7 +28,7 @@ pub fn bar(ui: &mut Ui, t: &Th, r: Rect, title: &str) {
     } else if q.drag_started_by(egui::PointerButton::Primary) {
         hand_over(ui.ctx(), ViewportCommand::StartDrag);
     }
-    text(ui.painter(), pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, title, 12.0, W::M, t.bar_ink, r.width() - 4.0 * BUTTON);
+    text(ui.painter(), pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, title, 12.0, W::M, t.bar_ink, r.width() - 5.0 * BUTTON);
     let mut x = r.right();
     for what in [Do::Close, Do::Maximize, Do::Minimize] {
         x -= BUTTON;
@@ -69,6 +70,16 @@ pub fn bar(ui: &mut Ui, t: &Th, r: Rect, title: &str) {
             });
         }
     }
+    if !lock {
+        return false;
+    }
+    let b = Rect::from_min_size(pos2(x - BUTTON, r.top()), vec2(BUTTON, r.height()));
+    let q = ui.interact(b, Id::unique("lock"), Sense::click()).on_hover_text("Lock (Ctrl+L)");
+    super::widgets::named(&q, "Lock");
+    let h = ui.ctx().animate_bool_with_time(q.id, q.hovered(), 0.1);
+    ui.painter().rect_filled(b, 0.0, mix(t.bar, t.bar_ink, h * 0.18));
+    icon(ui.painter(), Ic::Lock, b.center(), 15.0, mix(t.bar_ink, Color32::WHITE, if t.dark { h * 0.7 } else { 0.0 }));
+    q.clicked()
 }
 
 fn handed() -> Id {
@@ -94,17 +105,36 @@ pub fn let_go(ctx: &egui::Context, raw: &mut egui::RawInput) {
     raw.events.splice(0..0, [egui::Event::PointerMoved(pos), up, egui::Event::PointerGone]);
 }
 
-/// A thin line around the window, and its edges to resize it with.
-pub fn edges(ctx: &egui::Context, t: &Th) {
-    if maximized(ctx) || ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+/// The shape of the pointer, once everything is drawn: a hand over whatever
+/// can be clicked. Those that need another shape have set it themselves.
+pub fn pointer(ctx: &egui::Context, edge: Option<egui::CursorIcon>) {
+    // The edge is on top of everything.
+    if let Some(c) = edge {
+        return ctx.set_cursor_icon(c);
+    }
+    if ctx.output(|o| o.cursor_icon) != egui::CursorIcon::Default {
         return;
+    }
+    // Areas that only take note of a click beside other things.
+    let plain = ["title bar", "behind", "viewer bg", "drawer behind", "drawer itself", "dialog behind", "dialog itself"].map(Id::unique);
+    let over: Vec<Id> = ctx.viewport(|v| v.interact_widgets.hovered.iter().copied().filter(|i| !plain.contains(i)).collect());
+    // Clicked and dragged alike are the handles of scroll bars.
+    if over.into_iter().filter_map(|i| ctx.read_response(i)).any(|r| r.enabled() && r.sense.senses_click() && r.sense != (Sense::CLICK | Sense::DRAG)) {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+}
+
+/// A thin line around the window, and its edges to resize it with.
+pub fn edges(ctx: &egui::Context, t: &Th) -> Option<egui::CursorIcon> {
+    if maximized(ctx) || ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+        return None;
     }
     let r = ctx.content_rect();
     ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("window edge"))).rect_stroke(r, 0.0, Stroke::new(1.0, mix(t.bar, t.bar_ink, 0.22)), StrokeKind::Inside);
-    let Some(at) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+    let at = ctx.input(|i| i.pointer.hover_pos())?;
     // Someone is dragging something else.
     if ctx.input(|i| i.pointer.primary_down() && !i.pointer.primary_pressed()) {
-        return;
+        return None;
     }
     const GRIP: f32 = 5.0;
     const CORNER: f32 = 13.0;
@@ -122,12 +152,12 @@ pub fn edges(ctx: &egui::Context, t: &Th) {
         _ if rt => (D::East, C::ResizeHorizontal),
         _ if tp => (D::North, C::ResizeVertical),
         _ if b => (D::South, C::ResizeVertical),
-        _ => return,
+        _ => return None,
     };
-    ctx.set_cursor_icon(cursor);
     if ctx.input(|i| i.pointer.primary_pressed()) {
         hand_over(ctx, ViewportCommand::BeginResize(dir));
     }
+    Some(cursor)
 }
 
 #[cfg(test)]
@@ -145,7 +175,7 @@ mod tests {
             let_go(&ctx, &mut raw);
             let mut over = false;
             let mut out = ctx.run_ui(raw, |ui| {
-                bar(ui, &DARK, Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, BAR)), "Test");
+                bar(ui, &DARK, Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, BAR)), "Test", false);
                 over = ui.interact(Rect::from_min_size(pos2(50.0, 100.0), vec2(80.0, 30.0)), Id::unique("button"), Sense::click()).hovered();
             });
             out.textures_delta.clear();

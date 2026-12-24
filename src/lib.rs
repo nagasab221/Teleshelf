@@ -12,6 +12,7 @@ pub mod model;
 #[cfg(target_os = "linux")]
 pub mod mount;
 pub mod parts;
+pub mod passcode;
 pub mod remote;
 pub mod single;
 pub mod tg;

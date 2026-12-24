@@ -4,7 +4,7 @@ Your files, encrypted, in a private Telegram channel of your own. You see them i
 
 - Files are locked on your computer before they leave. Telegram only sees scrambled files with meaningless names.
 - A bot that belongs to you moves the files. Teleshelf never signs in to your Telegram account.
-- There is no Teleshelf server. Nobody else is involved.
+- Your files go to your channel and nowhere else. An account is optional and only saves your codes, locked with your password, so that another device can open the shelf with a username and a password.
 - Files of any size: large ones are split and put together again by themselves.
 
 ## Please know this first
@@ -36,22 +36,28 @@ It takes about ten minutes. Each entry is checked at once.
 ## Every day
 
 - **Add files:** drop them on the window, copy them into `~/Teleshelf`, or right-click in Dolphin and choose *Send to Teleshelf*.
+- **A click opens.** To choose files instead, point at one and click the small box; then every click chooses, until you press Esc.
 - **One tick:** the file is only on this computer. **Two ticks:** it's in the channel.
 - **Free up space here** removes the copy on this computer, **Keep on this PC** always keeps one.
 - **Deleted files** wait in the trash for 30 days.
 - **Back up a folder:** right-click it in Dolphin and choose *Back up this folder with Teleshelf*, or add it under *Backups* in the settings. New and changed files in it go up by themselves while Teleshelf runs. Deleting a file on the computer doesn't delete it from the shelf. Links and unfinished downloads are left out.
 - The folder and the right-click menu can be switched off, in the setup and in the settings.
 - **Two looks:** *Chat* (like Telegram) or *Cloud* (a tree of folders and cards). Choose under *Look* in the settings.
+- **Passcode:** set one in the settings if others use this computer. It's asked for when Teleshelf starts and after a while without use; **Ctrl+L** locks at once. While locked, the folder is closed too. Forgotten? Log in to your account again or enter the recovery key, which takes it off.
 - Closing the window leaves Teleshelf running in the panel. **Ctrl+Q** quits.
 
 ## On a new computer, or if the bot is banned
 
-Install Teleshelf, choose *No, bring back my files*, enter an API ID, hash and bot token (new ones are fine), make the bot an admin of the same channel, and enter your recovery key. Folders and names are back within minutes, and files are fetched when you open them.
+With an account: install Teleshelf, choose *No, log in*, and enter your username and password.
+
+Without one: install Teleshelf, choose *No, bring back my files*, enter an API ID, hash and bot token (new ones are fine), make the bot an admin of the same channel, and enter your recovery key. Folders and names are back within minutes, and files are fetched when you open them.
 
 If Teleshelf itself doesn't work any more but you can still open the channel: download the parts in Telegram and use *Unlock parts you downloaded yourself* in the settings. The recovery key is all it needs.
 
 ## Good to know
 
 - A shelf can be open on two computers. Each sees the other's changes within a few minutes. If both change the same file at once, only the newer one is kept.
-- Your codes and the recovery key are in the system's password store (KWallet, GNOME Keyring).
+- Your codes and the recovery key are in the system's password store (KWallet, GNOME Keyring). With a passcode they're locked with it there.
+- What's kept on this computer for speed (copies of files, previews, the list of files) isn't encrypted, with or without a passcode. Use an encrypted disk if that matters to you.
+- With the folder switched off, files that you open with other programs come from a hidden folder that's there only while Teleshelf runs.
 - `TELESHELF_HOME=/some/folder teleshelf` opens a second shelf, kept apart from the first.

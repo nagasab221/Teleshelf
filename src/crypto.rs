@@ -50,6 +50,15 @@ impl std::fmt::Display for Broken {
 }
 impl std::error::Error for Broken {}
 
+/// A key from something a person remembers. Slow on purpose, so that trying
+/// many takes long.
+pub fn slow_key(words: &str, salt: &[u8; 16]) -> [u8; 32] {
+    let p = argon2::Params::new(64 << 10, 3, 1, Some(32)).expect("good numbers");
+    let mut k = [0u8; 32];
+    argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, p).hash_password_into(words.as_bytes(), salt, &mut k).expect("there's memory for it");
+    k
+}
+
 /// Nonce, then what's sealed. `about` isn't stored but has to be the same when
 /// opening.
 pub fn seal(key: &Key, about: &[u8], plain: &[u8]) -> Vec<u8> {

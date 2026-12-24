@@ -101,7 +101,7 @@ impl Files {
         self.tree.build(e, self.at.0);
         let tree = std::mem::take(&mut self.tree);
         let shelf = self.page == Page::Shelf && self.search.trim().is_empty();
-        let mounted = app.shelf.as_ref().is_some_and(|s| s.mount.is_some());
+        let mounted = app.shows_folder();
         const PLACES: [(&str, Ic, Page); 8] = [("All files", Ic::Home, Page::Shelf), ("Recent", Ic::Clock, Page::Recent), ("Photos", Ic::Photo, Page::Only(Pile::Photos)), ("Videos", Ic::Film, Page::Only(Pile::Video)), ("Documents", Ic::Doc, Page::Only(Pile::Docs)), ("Music", Ic::Music, Page::Only(Pile::Music)), ("Trash", Ic::Trash, Page::Trash), ("Settings", Ic::Gear, Page::Prefs)];
         let mut turn = None;
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(area));
@@ -242,7 +242,7 @@ impl Files {
                     let q = ui.interact(b, EId::unique(("lately", row.id)), Sense::click());
                     self.card(app, e, ui, &t, b, row, m, &q);
                     named(&q, &row.name);
-                    if q.clicked() {
+                    if q.clicked() && !q.double_clicked() {
                         self.acts.push(Act::Open(row.id));
                     }
                 }
@@ -260,6 +260,9 @@ impl Files {
                 let q = ui.interact(b, EId::unique(("row", row.id)), Sense::click_and_drag());
                 self.card(app, e, ui, &t, b, row, m, &q);
                 self.row_events(ui, &q, &t, row, m);
+                if self.boxed(ui, b) {
+                    self.pick_box(ui, &t, b.min + vec2(17.0, 17.0), row.id, &row.name, true);
+                }
             }
         });
         self.rows = rows;
@@ -268,8 +271,9 @@ impl Files {
 
     fn folder_card(&mut self, ui: &mut Ui, t: &Th, b: Rect, d: &Row) {
         let q = ui.interact(b, EId::unique(("chip", d.id)), Sense::click_and_drag());
-        let h = ui.ctx().animate_bool_with_time(q.id, q.hovered() || q.has_focus(), 0.1);
+        let h = ui.ctx().animate_bool_with_time(q.id, over(ui, b) || q.has_focus(), 0.1);
         let on = self.sel.contains(&d.id);
+        let boxed = self.boxed(ui, b);
         let target = self.dragging.as_ref().is_some_and(|l| !l.contains(&d.id)) && ui.rect_contains_pointer(b);
         if target {
             self.drop_on = Some(d.id);
@@ -278,25 +282,19 @@ impl Files {
         p.rect(b, 10.0, if on { t.pick() } else { mix(t.card(), t.ink, h * 0.04) }, Stroke::new(if target { 2.0 } else { 1.0 }, if on || target { t.accent } else { t.edge() }), StrokeKind::Inside);
         badge(p, pos2(b.left() + 31.0, b.center().y), 38.0, d.look.0, d.look.1);
         let x = b.left() + 61.0;
-        text(p, pos2(x, b.center().y - 9.0), Align2::LEFT_CENTER, &d.name, 13.0, W::M, t.ink, b.right() - x - 10.0);
+        text(p, pos2(x, b.center().y - 9.0), Align2::LEFT_CENTER, &d.name, 13.0, W::M, t.ink, b.right() - x - if boxed { 32.0 } else { 10.0 });
         let s = if d.parts == 0 { "Empty".into() } else { format!("{}, {}", show::count(d.parts as usize, "file", "files"), show::size(d.size)) };
         text(p, pos2(x, b.center().y + 9.5), Align2::LEFT_CENTER, &s, 12.0, W::N, t.sub, b.right() - x - 10.0);
-        if q.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        self.row_events(ui, &q, t, d, Marks::default());
+        if boxed {
+            self.pick_box(ui, t, pos2(b.right() - 17.0, b.top() + 17.0), d.id, &d.name, false);
         }
-        named(&q, &d.name);
-        if q.clicked() {
-            let m = ui.input(|i| i.modifiers);
-            self.acts.push(if m.command || m.shift { Act::Select(d.id, m) } else { Act::Go(d.id) });
-        }
-        self.row_drag(&q, d.id);
-        self.menu(&q, t, d, Marks::default());
     }
 
     #[allow(clippy::too_many_arguments)]
     fn card(&mut self, app: &App, e: &Arc<Engine>, ui: &Ui, t: &Th, b: Rect, row: &Row, m: Marks, q: &Response) {
         let on = self.sel.contains(&row.id);
-        let h = ui.ctx().animate_bool_with_time(q.id, q.hovered() || q.has_focus(), 0.1);
+        let h = ui.ctx().animate_bool_with_time(q.id, over(ui, b) || q.has_focus(), 0.1);
         let p = ui.painter();
         p.rect_filled(b, 10.0, if on { t.pick() } else { mix(t.card(), t.ink, h * 0.04) });
         let pic = Rect::from_min_max(b.min, pos2(b.right(), b.bottom() - 50.0));
@@ -305,7 +303,7 @@ impl Files {
             self.tile(app, e, ui, t, pic, row, round, false);
         } else {
             p.rect_filled(pic, round, t.soft);
-            self.file_disc(ui, t, pic.center(), 50.0, row, false);
+            self.file_disc(ui, t, pic.center(), 50.0, row);
         }
         let p = ui.painter();
         let x = b.left() + 11.0;

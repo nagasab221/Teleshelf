@@ -3,6 +3,7 @@
 use crate::crypto::{self, RecoveryKey};
 use crate::engine::{Engine, Limits};
 use crate::model::PART_BLOCKS;
+use crate::passcode::{Kept, Lock, Sealed};
 use crate::remote::Remote;
 use crate::tg::{Creds, Login, Tg};
 use anyhow::Context;
@@ -30,6 +31,8 @@ pub struct Settings {
     pub autostart: bool,
     /// Teleshelf in the right-click menu of the file manager.
     pub menu: bool,
+    /// Minutes until the passcode is asked for again, 0 for never.
+    pub lock_after: u32,
     pub size: (f32, f32),
     pub paused: bool,
 }
@@ -54,7 +57,7 @@ pub enum View {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { channel: 0, channel_title: String::new(), bot: String::new(), folder: home().join("Teleshelf"), folder_on: true, limits: Limits::default(), light: false, look: Look::Chat, view: View::Chat, about: true, tray: true, autostart: true, menu: true, size: (1180.0, 760.0), paused: false }
+        Settings { channel: 0, channel_title: String::new(), bot: String::new(), folder: home().join("Teleshelf"), folder_on: true, limits: Limits::default(), light: false, look: Look::Chat, view: View::Chat, about: true, tray: true, autostart: true, menu: true, lock_after: 60, size: (1180.0, 760.0), paused: false }
     }
 }
 
@@ -68,6 +71,9 @@ pub struct Secrets {
     /// Where they're also saved, if there's an account.
     #[serde(default)]
     pub account: Option<crate::account::Account>,
+    /// The passcode, if one is set. Then they're only kept locked with it.
+    #[serde(skip)]
+    pub lock: Option<Lock>,
 }
 
 impl Secrets {
@@ -119,6 +125,13 @@ impl Home {
         write_safely(&self.settings_path(), &serde_json::to_vec_pretty(s).expect("settings are plain"), 0o644)
     }
 
+    /// Where other programs open files from while the folder is off. Nobody
+    /// comes across it, and it's gone when the computer is off.
+    pub fn hidden_folder(&self) -> PathBuf {
+        let name = self.own.as_ref().map_or_else(|| "teleshelf".into(), |o| format!("teleshelf-{o}"));
+        std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_dir()).map_or_else(|| self.data.join("open"), |p| p.join(name))
+    }
+
     // ---- secrets ----
 
     fn secrets_file(&self) -> PathBuf {
@@ -127,7 +140,7 @@ impl Home {
 
     /// `Ok(None)`: there are none. An error: they can't be reached, which
     /// isn't the same.
-    pub async fn secrets(&self) -> anyhow::Result<Option<Secrets>> {
+    pub async fn secrets(&self) -> anyhow::Result<Option<Kept>> {
         if let Ok(b) = std::fs::read(self.secrets_file()) {
             return Ok(Some(serde_json::from_slice(&b).context("secrets.json is damaged")?));
         }
@@ -144,7 +157,7 @@ impl Home {
     /// Says whether they went to the password store; if there is none, they
     /// are in a file only this user can read.
     pub async fn keep_secrets(&self, s: &Secrets) -> anyhow::Result<bool> {
-        let text = serde_json::to_vec(s)?;
+        let text = Home::secrets_text(s)?;
         if !self.in_file() {
             match store::save(&self.name(), &text).await {
                 Ok(()) => {
@@ -154,9 +167,21 @@ impl Home {
                 Err(e) => eprintln!("teleshelf: no password store: {e}"),
             }
         }
-        std::fs::create_dir_all(&self.config)?;
-        write_safely(&self.secrets_file(), &text, 0o600)?;
+        self.write_secrets(s)?;
         Ok(false)
+    }
+
+    fn secrets_text(s: &Secrets) -> anyhow::Result<Vec<u8>> {
+        Ok(match &s.lock {
+            Some(l) => serde_json::to_vec(&Sealed::new(s, l))?,
+            None => serde_json::to_vec(s)?,
+        })
+    }
+    /// Into a file.
+    pub(crate) fn write_secrets(&self, s: &Secrets) -> anyhow::Result<()> {
+        std::fs::create_dir_all(&self.config)?;
+        write_safely(&self.secrets_file(), &Home::secrets_text(s)?, 0o600)?;
+        Ok(())
     }
 
     pub async fn forget_secrets(&self) {

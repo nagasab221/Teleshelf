@@ -169,9 +169,7 @@ impl Account {
     /// Slow on purpose.
     pub fn new(name: &str, password: &str) -> Account {
         let salt = blake3::derive_key("teleshelf v1 account salt", name.as_bytes());
-        let p = argon2::Params::new(64 << 10, 3, 1, Some(32)).expect("good numbers");
-        let mut master = [0u8; 32];
-        argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, p).hash_password_into(password.as_bytes(), &salt[..16], &mut master).expect("there's memory for it");
+        let mut master = crypto::slow_key(password, salt[..16].try_into().expect("16 bytes"));
         let a = Account { name: name.into(), auth: blake3::derive_key("teleshelf v1 account login", &master), lock: blake3::derive_key("teleshelf v1 account box", &master) };
         master.zeroize();
         a

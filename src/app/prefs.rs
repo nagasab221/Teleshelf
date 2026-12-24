@@ -141,7 +141,7 @@ impl Prefs {
             let top = ui.min_rect().min;
             let x = top.x + ((body.width() - w) / 2.0).max(16.0);
             let mut y = top.y + 14.0;
-            for n in [0, 1, 6, 2, 3, 4, 5] {
+            for n in [0, 7, 1, 6, 2, 3, 4, 5] {
                 y = self.card(app, e, ui, Rect::from_min_size(pos2(x, y), vec2(w, 10.0)), n, dialog) + 14.0;
             }
             ui.allocate_rect(Rect::from_min_max(top, pos2(top.x + 10.0, y)), egui::Sense::hover());
@@ -150,7 +150,7 @@ impl Prefs {
 
     fn card(&mut self, app: &mut App, e: &Arc<Engine>, ui: &mut Ui, r: Rect, n: usize, dialog: &mut Option<Dialog>) -> f32 {
         let t = app.t;
-        let title = ["Your shelf", "Folder on this PC", "Space and trash", "Speed", "Teleshelf itself", "If all else fails", "Backups"][n];
+        let title = ["Your shelf", "Folder on this PC", "Space and trash", "Speed", "Teleshelf itself", "If all else fails", "Backups", "Passcode"][n];
         text(ui.painter(), pos2(r.left() + 4.0, r.top() + 9.0), Align2::LEFT_CENTER, title, 12.5, W::M, t.sub, r.width());
         // The card goes behind what's drawn next, once its height is known.
         let under = ui.painter().add(egui::Shape::Noop);
@@ -286,6 +286,18 @@ impl Prefs {
                 if switch_at(c.ui, &t, pos2(q.right() - 16.0, q.center().y), "Start when I log in", &mut app.set.autostart).changed() {
                     save = true;
                     app.home.set_autostart(app.set.autostart);
+                }
+            }
+            7 => {
+                let on = app.has_passcode();
+                let q = c.line("Ask for a passcode", if on { "When Teleshelf starts, and when you lock it with Ctrl+L or the lock at the top." } else { "Nobody who uses this PC can open your shelf without it." });
+                if c.button(q, if on { "Change…" } else { "Set one…" }, Kind::Soft) {
+                    *dialog = Some(Dialog::Passcode(super::lock::Form::new(on)));
+                }
+                if on {
+                    c.rule();
+                    let q = c.line("Lock by itself after", "Without using Teleshelf");
+                    save |= c.choice(q, "lock", &[(1, "1 min"), (5, "5 min"), (60, "1 hour"), (300, "5 hours"), (0, "Never")], &mut app.set.lock_after);
                 }
             }
             6 => {

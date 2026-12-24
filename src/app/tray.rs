@@ -14,6 +14,8 @@ struct Look {
     line: String,
     busy: bool,
     trouble: bool,
+    /// There's a passcode, and it isn't asked for yet.
+    lock: bool,
 }
 
 struct Icon {
@@ -47,12 +49,16 @@ impl ksni::Tray for Icon {
         self.post.send(Msg::Wish(Wish::Show));
     }
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        vec![
+        let mut all = vec![
             StandardItem { label: "Open Teleshelf".into(), activate: Box::new(|t: &mut Self| t.post.send(Msg::Wish(Wish::Show))), ..Default::default() }.into(),
             StandardItem { label: if self.look.line.is_empty() { "Nothing to do".into() } else { self.look.line.clone() }, enabled: false, ..Default::default() }.into(),
             MenuItem::Separator,
             StandardItem { label: "Quit".into(), activate: Box::new(|t: &mut Self| t.post.send(Msg::Wish(Wish::Quit))), ..Default::default() }.into(),
-        ]
+        ];
+        if self.look.lock {
+            all.insert(1, StandardItem { label: "Lock".into(), activate: Box::new(|t: &mut Self| t.post.send(Msg::Lock)), ..Default::default() }.into());
+        }
+        all
     }
 }
 
@@ -69,12 +75,18 @@ impl Tray {
         Some(Tray { handle, rt: rt.clone(), last: Mutex::new((Instant::now(), Look::default())) })
     }
 
-    pub fn update(&self, e: &Arc<Engine>) {
+    pub fn update(&self, e: Option<&Arc<Engine>>, locked: bool, passcode: bool) {
         let mut last = self.last.lock();
         if last.0.elapsed() < Duration::from_secs(1) {
             return;
         }
         last.0 = Instant::now();
+        let Some(e) = e else {
+            if locked {
+                self.show(&mut last.1, Look { line: "Locked. Open it to enter the passcode.".into(), ..Look::default() });
+            }
+            return;
+        };
         let st = e.remote.status().borrow().clone();
         let t = e.transfers();
         let left: u64 = t.iter().map(|t| t.size.saturating_sub(t.done)).sum();
@@ -90,9 +102,13 @@ impl Tray {
         } else {
             format!("{} to save, {}", show::count(t.len(), "file", "files"), show::size(left))
         };
-        let look = Look { line, busy: !t.is_empty(), trouble: st.trouble.is_some() };
-        if look != last.1 {
-            last.1 = look.clone();
+        let look = Look { line, busy: !t.is_empty(), trouble: st.trouble.is_some(), lock: passcode && !locked };
+        self.show(&mut last.1, look);
+    }
+
+    fn show(&self, last: &mut Look, look: Look) {
+        if look != *last {
+            *last = look.clone();
             let h = self.handle.clone();
             self.rt.spawn(async move {
                 h.update(|i| i.look = look).await;

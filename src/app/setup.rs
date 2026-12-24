@@ -481,7 +481,7 @@ impl Setup {
             return self.problem = Some("The two passwords aren't the same.".into());
         }
         let (Some((api_id, api_hash)), Some(c)) = (self.api_ok.clone(), self.channel.clone()) else { return self.go(Page::Api) };
-        let s = Shelf::new(&Secrets { api_id, api_hash, bot_token: self.token.clone(), key: self.key.bytes(), account: None }, c.id, &c.title);
+        let s = Shelf::new(&Secrets { api_id, api_hash, bot_token: self.token.clone(), key: self.key.bytes(), account: None, lock: None }, c.id, &c.title);
         let pass = Zeroizing::new(self.pass.clone());
         self.run(rt, post, |turn| async move {
             let r = tokio::task::spawn_blocking(move || Account::sign_up(&name, &pass, &s)).await.unwrap_or(Err(account::Oops::Server));
@@ -655,7 +655,7 @@ impl Setup {
         if let Ok(n) = self.cache.trim().replace(',', ".").parse::<f64>() {
             set.limits.cache = (n.max(1.0) * 1e9) as u64;
         }
-        let secrets = Secrets { api_id, api_hash, bot_token: self.token.clone(), key: self.key.bytes(), account: self.account.clone() };
+        let secrets = Secrets { api_id, api_hash, bot_token: self.token.clone(), key: self.key.bytes(), account: self.account.clone(), lock: None };
         let home = home.clone();
         self.run(rt, post, |_| async move {
             let r = async {

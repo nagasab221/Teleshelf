@@ -12,7 +12,7 @@ use crate::model::Id;
 use eframe::egui::{self, Align2, Color32, Id as EId, Key, Modifiers, Rect, Sense, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub struct Viewer {
     ids: Vec<Id>,
@@ -20,6 +20,7 @@ pub struct Viewer {
     full: Vec<(Id, Option<TextureHandle>)>,
     asked: Vec<Load>,
     zoom: f32,
+    since: Instant,
     off: Vec2,
 }
 
@@ -46,7 +47,7 @@ const MOST: u32 = 4096;
 impl Viewer {
     pub fn new(ids: Vec<Id>, id: Id) -> Viewer {
         let at = ids.iter().position(|i| *i == id).unwrap_or(0);
-        Viewer { ids, at, full: vec![], asked: vec![], zoom: 1.0, off: Vec2::ZERO }
+        Viewer { ids, at, full: vec![], asked: vec![], zoom: 1.0, off: Vec2::ZERO, since: Instant::now() }
     }
 
     pub fn got(&mut self, ctx: &egui::Context, id: Id, img: Option<egui::ColorImage>) {
@@ -206,6 +207,8 @@ impl Viewer {
             if q.clicked() || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space) || i.consume_key(Modifiers::NONE, Key::Enter)) {
                 acts.push(Act::Outside(id));
             }
+        } else if self.since.elapsed() < Duration::from_millis(500) {
+            // Opened with two clicks: the second one isn't for the picture.
         } else if bg.double_clicked() {
             (self.zoom, self.off) = if self.zoom > 1.0 { (1.0, Vec2::ZERO) } else { ((one / fit).max(2.0), Vec2::ZERO) };
         } else if bg.clicked() && !r.contains(at.unwrap_or(r.center())) {

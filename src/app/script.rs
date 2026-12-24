@@ -15,6 +15,8 @@ pub struct Script {
     pub drops: Vec<std::path::PathBuf>,
     /// What's shown now, to wait for.
     pub place: String,
+    /// The shape of the pointer in the last frame.
+    pub cursor: egui::CursorIcon,
     since: Option<Instant>,
     /// How long each picture took to put together.
     times: Vec<f32>,
@@ -79,6 +81,7 @@ impl Script {
                     self.until = Some(Instant::now() + Duration::from_millis(50));
                 }
             }
+            "tell" => eprintln!("{rest}: {:?}", self.cursor),
             "wait" => self.until = Some(Instant::now() + Duration::from_millis(n[0] as u64)),
             "move" => {
                 self.at = pos2(n[0], n[1]);

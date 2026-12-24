@@ -20,6 +20,7 @@ pub enum Dialog {
     Key { text: String },
     Leave,
     Account(AccountForm),
+    Passcode(super::lock::Form),
     Guide { page: usize },
 }
 
@@ -129,6 +130,7 @@ impl Dialog {
             Dialog::Key { .. } => vec2(480.0, 214.0),
             Dialog::Leave => vec2(430.0, 196.0),
             Dialog::Account(a) => vec2(430.0, match a.doing { Doing::SignUp => 392.0, Doing::LogIn | Doing::Password => 326.0, Doing::Delete => 270.0 }),
+            Dialog::Passcode(p) => vec2(480.0, p.tall),
             Dialog::Guide { .. } => vec2((full.width() - 60.0).min(640.0), (full.height() - 60.0).min(640.0)),
         };
         let mut stay = true;
@@ -429,6 +431,14 @@ impl Dialog {
                 }
                 !stop
             }
+            Dialog::Passcode(p) => match p.draw(app, ui, r, enter) {
+                super::lock::After::Stay => true,
+                super::lock::After::Close => false,
+                super::lock::After::SignUp => {
+                    *self = Dialog::account(None);
+                    true
+                }
+            },
             Dialog::Leave => {
                 let user = app.shelf.as_ref().and_then(|s| s.secrets.account.as_ref()).map(|a| a.name.clone());
                 title(ui, if user.is_some() { "Log out on this PC?" } else { "Remove the shelf from this PC?" });

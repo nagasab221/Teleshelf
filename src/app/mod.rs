@@ -6,6 +6,7 @@ mod dnd;
 mod files;
 mod frame;
 mod guide;
+mod lock;
 mod looks;
 mod pictures;
 mod prefs;
@@ -22,6 +23,7 @@ use crate::engine::Engine;
 use crate::home::{Home, Secrets, Settings};
 use crate::model::Id;
 use crate::mount::Mount;
+use crate::passcode::{Kept, Lock, Sealed};
 use crate::single::{Door, Wish};
 use crate::tg::Tg;
 use eframe::egui::{self, Context};
@@ -31,7 +33,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use theme::Th;
 
 /// The window that's open now, if one is.
@@ -41,6 +43,14 @@ type Window = Arc<Mutex<Option<Context>>>;
 pub enum Msg {
     Wish(Wish),
     Opened(anyhow::Result<Option<Opened>>),
+    /// It's there, but the passcode comes first.
+    Sealed(Box<Sealed>),
+    /// The passcode was right, or something else that counts.
+    Unlocked(Result<Box<Secrets>, String>),
+    /// A passcode was set, changed or taken off.
+    Passcode(Result<Option<Lock>, String>),
+    /// Asked for in the panel.
+    Lock,
     Mounted(Result<(Mount, Option<PathBuf>), String>),
     /// Files were chosen, to be added to a folder.
     Picked(Id, Vec<PathBuf>),
@@ -84,7 +94,10 @@ struct Shelf {
     engine: Arc<Engine>,
     tg: Option<Arc<Tg>>,
     secrets: Secrets,
+    /// The folder, or a hidden one that other programs open files from.
     mount: Option<Mount>,
+    /// To be opened as soon as that's there.
+    to_open: Vec<Id>,
     /// Why there's no folder.
     mount_problem: Option<String>,
 }
@@ -112,6 +125,11 @@ pub struct App {
     window: Window,
     shelf: Option<Shelf>,
     screen: Screen,
+    /// In front of the screen while the passcode is asked for.
+    lock: Option<lock::Locked>,
+    /// When somebody last did something here. By the clock on the wall, so
+    /// that the time the computer sleeps counts.
+    used: SystemTime,
     next: Option<Next>,
     tray: Option<tray::Tray>,
     toast: Option<Toast>,
@@ -150,6 +168,8 @@ pub fn run(home: Home, rt: &tokio::runtime::Runtime, door: Door, wish: Wish, hid
         window,
         shelf: None,
         screen: Screen::Opening,
+        lock: None,
+        used: SystemTime::now(),
         next: None,
         tray,
         toast: None,
@@ -268,7 +288,7 @@ impl App {
             self.dnd = None;
         }
         self.save();
-        self.next.take().unwrap_or(if self.set.tray && self.tray.is_some() && self.shelf.is_some() { Next::Hide } else { Next::Quit })
+        self.next.take().unwrap_or(if self.set.tray && self.tray.is_some() && (self.shelf.is_some() || self.lock.is_some()) { Next::Hide } else { Next::Quit })
     }
 
     fn save(&mut self) {
@@ -294,6 +314,7 @@ impl App {
             if matches!(self.screen, Screen::Stuck(_) | Screen::Setup(_)) {
                 return true;
             }
+            self.lock_if_unused();
             self.update_tray();
         }
     }
@@ -301,7 +322,10 @@ impl App {
     fn shut_down(&mut self, rt: &tokio::runtime::Runtime) {
         if let Some(mut s) = self.shelf.take() {
             // First the folder, so that nobody writes any more.
-            s.mount = None;
+            let hidden = s.mount.take().is_some() && !self.set.folder_on;
+            if hidden {
+                Mount::forget(&self.home.hidden_folder());
+            }
             rt.block_on(s.engine.stop(Duration::from_secs(8)));
             if let Some(tg) = &s.tg {
                 self.home.keep_login(&s.secrets.recovery(), &tg.login());
@@ -330,16 +354,90 @@ impl App {
             return;
         }
         self.screen = Screen::Opening;
-        let (home, set, post) = (self.home.clone(), self.set.clone(), self.post.clone());
+        let (home, post) = (self.home.clone(), self.post.clone());
+        let set = self.set.clone();
         self.rt.spawn(async move {
-            let r = async {
-                let Some(secrets) = home.secrets().await? else { return Ok(None) };
-                let (engine, tg) = home.open(&set, &secrets)?;
-                anyhow::Ok(Some(Opened { engine, tg, secrets }))
-            }
-            .await;
-            post.send(Msg::Opened(r));
+            post.send(match home.secrets().await {
+                Ok(Some(Kept::Open(s))) => Msg::Opened(opened(&home, &set, s)),
+                Ok(Some(Kept::Locked(s))) => Msg::Sealed(Box::new(s)),
+                Ok(None) => Msg::Opened(Ok(None)),
+                Err(e) => Msg::Opened(Err(e)),
+            });
         });
+    }
+
+    fn open_with(&mut self, s: Secrets) {
+        self.screen = Screen::Opening;
+        let (home, set, post) = (self.home.clone(), self.set.clone(), self.post.clone());
+        self.rt.spawn(async move { post.send(Msg::Opened(opened(&home, &set, s))) });
+    }
+
+    // ---- the passcode ----
+
+    /// The name of the account, if there is one.
+    fn account(&self) -> Option<&str> {
+        self.shelf.as_ref()?.secrets.account.as_ref().map(|a| a.name.as_str())
+    }
+    fn has_passcode(&self) -> bool {
+        self.shelf.as_ref().is_some_and(|s| s.secrets.lock.is_some())
+    }
+
+    /// Asks for the passcode from now on. The work goes on behind it.
+    fn lock_now(&mut self) {
+        let Some(s) = self.shelf.as_ref().filter(|s| s.secrets.lock.is_some() && self.lock.is_none()) else { return };
+        self.lock = Some(lock::Locked::running(&s.secrets));
+        if let Some(m) = &s.mount {
+            m.shut(true);
+        }
+        // Nothing that was open stays in sight, or comes back by itself.
+        self.toast = None;
+        if let Screen::Main(f) = &mut self.screen {
+            f.cover();
+        }
+        if let Some(c) = self.window.lock().as_ref() {
+            egui::Popup::close_all(c);
+            c.memory_mut(|m| m.stop_text_input());
+            c.request_repaint();
+        }
+    }
+
+    fn lock_if_unused(&mut self) {
+        if !self.has_passcode() || self.lock.is_some() || self.set.lock_after == 0 {
+            return;
+        }
+        let after = Duration::from_secs(self.set.lock_after as u64 * 60);
+        #[cfg(debug_assertions)]
+        let after = std::env::var("TELESHELF_LOCK_SECONDS").ok().and_then(|s| s.parse().ok()).map_or(after, Duration::from_secs);
+        // Working in the folder is using it, too.
+        let folder = self.shelf.as_ref().and_then(|s| s.mount.as_ref()).map_or(SystemTime::UNIX_EPOCH, |m| m.used());
+        if self.used.max(folder).elapsed().is_ok_and(|d| d >= after) {
+            self.lock_now();
+        }
+    }
+
+    /// The right words were said.
+    fn unlock(&mut self, s: Secrets) {
+        self.lock = None;
+        self.used = SystemTime::now();
+        if s.lock.is_none() {
+            let (home, post, s) = (self.home.clone(), self.post.clone(), s.clone());
+            self.rt.spawn(async move {
+                post.send(Msg::Say(match home.keep_secrets(&s).await {
+                    Ok(_) => "The passcode is off. You can set a new one in the settings.".into(),
+                    Err(e) => format!("You're in, but the passcode couldn't be taken off: {e}"),
+                }));
+            });
+        }
+        if let Some(x) = &mut self.shelf {
+            x.secrets.lock = s.lock;
+            if let Some(m) = &x.mount {
+                m.shut(false);
+            }
+            let l = std::mem::take(&mut self.waiting);
+            self.take_in(l);
+            return;
+        }
+        self.open_with(s);
     }
 
     /// The shelf is there: show it and begin.
@@ -370,7 +468,7 @@ impl App {
                 home.keep_login(&key, &tg.login());
             });
         }
-        self.shelf = Some(Shelf { engine: o.engine, tg: o.tg, secrets: o.secrets, mount: None, mount_problem: None });
+        self.shelf = Some(Shelf { engine: o.engine, tg: o.tg, secrets: o.secrets, mount: None, to_open: vec![], mount_problem: None });
         self.screen = Screen::Main(Default::default());
         self.mount();
         let l = std::mem::take(&mut self.waiting);
@@ -384,7 +482,11 @@ impl App {
         let Some(s) = &mut self.shelf else { return };
         let old = s.mount.take();
         s.mount_problem = None;
-        let (e, on, at, post) = (s.engine.clone(), self.set.folder_on, self.set.folder.clone(), self.post.clone());
+        // Without a folder in sight, one is made out of sight once a file is
+        // to be opened with another program.
+        let shown = self.set.folder_on;
+        let on = shown || !s.to_open.is_empty();
+        let (e, at, post) = (s.engine.clone(), if shown { self.set.folder.clone() } else { self.home.hidden_folder() }, self.post.clone());
         self.rt.spawn_blocking(move || {
             // One after the other, should someone play with the switch.
             static TURN: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
@@ -397,17 +499,43 @@ impl App {
         });
     }
 
+    /// Whether the shelf is a folder the person can see.
+    fn shows_folder(&self) -> bool {
+        self.set.folder_on && self.shelf.as_ref().is_some_and(|s| s.mount.is_some())
+    }
+
+    /// Opens a file with its program once there's a folder to open it from.
+    fn open_later(&mut self, id: Id) {
+        let Some(s) = &mut self.shelf else { return };
+        if self.set.folder_on
+            && let Some(p) = &s.mount_problem
+        {
+            let p = p.clone();
+            return self.say(format!("The folder isn't there, so other programs can't open it: {p}"));
+        }
+        let first = s.to_open.is_empty();
+        if !s.to_open.contains(&id) {
+            s.to_open.push(id);
+        }
+        if first && !self.set.folder_on {
+            self.mount();
+        }
+    }
+
     /// Files from outside, into the folder that's shown.
     fn take_in(&mut self, l: Vec<PathBuf>) {
         if l.is_empty() {
             return;
         }
         match (&self.shelf, &self.screen) {
+            // Which folder is shown is nobody's business now.
+            _ if self.lock.is_some() => self.waiting.extend(l),
             (Some(s), Screen::Main(f)) => {
                 // Dragged out of our own folder and back: that's a move.
                 let to = f.folder();
-                let (own, new): (Vec<PathBuf>, Vec<PathBuf>) = l.into_iter().partition(|p| s.mount.is_some() && p.starts_with(&self.set.folder));
-                let ids: Vec<Id> = own.iter().filter_map(|p| p.strip_prefix(&self.set.folder).ok()?.to_str()).filter_map(|p| s.engine.look(|ix| ix.find(p))).collect();
+                let at = s.mount.as_ref().map(|m| m.at());
+                let (own, new): (Vec<PathBuf>, Vec<PathBuf>) = l.into_iter().partition(|p| at.is_some_and(|a| p.starts_with(a)));
+                let ids: Vec<Id> = own.iter().filter_map(|p| p.strip_prefix(at?).ok()?.to_str()).filter_map(|p| s.engine.look(|ix| ix.find(p))).collect();
                 s.engine.move_to(&ids, to);
                 if !new.is_empty() {
                     s.engine.add_paths(to, new);
@@ -459,12 +587,23 @@ impl App {
                 let Some(s) = &mut self.shelf else { return };
                 match r {
                     Ok((m, aside)) => {
+                        m.shut(self.lock.is_some());
                         s.mount = Some(m);
+                        let (l, e, at) = (std::mem::take(&mut s.to_open), s.engine.clone(), s.mount.as_ref().map(|m| m.at().to_path_buf()).unwrap_or_default());
+                        for id in l {
+                            open_outside(at.join(e.look(|ix| ix.path(id))));
+                        }
                         if let Some(a) = aside {
                             self.say(format!("There were files in the folder already. They're now in {}.", a.display()));
                         }
                     }
-                    Err(e) => s.mount_problem = Some(e),
+                    Err(e) => {
+                        let wanted = !std::mem::take(&mut s.to_open).is_empty();
+                        s.mount_problem = Some(e.clone());
+                        if wanted {
+                            self.say(format!("It can't be opened with another program: {e}"));
+                        }
+                    }
                 }
             }
             Msg::Picked(to, l) => {
@@ -516,6 +655,42 @@ impl App {
                 Screen::Main(f) => f.prefs.parts_done(s),
                 Screen::Setup(x) => x.parts_done(s),
                 _ => {}
+            }
+            Msg::Sealed(s) => self.lock = Some(lock::Locked::at_start(*s)),
+            Msg::Unlocked(Ok(s)) if self.lock.is_some() => self.unlock(*s),
+            Msg::Unlocked(Err(e)) => {
+                if let Some(l) = &mut self.lock {
+                    l.failed(e);
+                }
+            }
+            Msg::Unlocked(Ok(_)) => {}
+            Msg::Lock => self.lock_now(),
+            Msg::Passcode(r) => {
+                match (r, &mut self.screen) {
+                    (Ok(l), screen) => {
+                        if let Some(s) = &mut self.shelf {
+                            let had = s.secrets.lock.is_some();
+                            let said = match (had, l.is_some()) {
+                                (_, false) => "The passcode is off.",
+                                (true, _) => "The passcode is changed.",
+                                _ => "The passcode is set. Ctrl+L locks Teleshelf at once.",
+                            };
+                            s.secrets.lock = l;
+                            if let Screen::Main(f) = screen {
+                                f.dialog = None;
+                            }
+                            self.used = SystemTime::now();
+                            self.say(said);
+                        }
+                    }
+                    (Err(e), Screen::Main(f)) => {
+                        if let Some(dialogs::Dialog::Passcode(p)) = &mut f.dialog {
+                            p.busy = false;
+                            p.problem = Some(e);
+                        }
+                    }
+                    _ => {}
+                }
             }
             Msg::Left => {
                 self.set = self.home.settings();
@@ -584,8 +759,8 @@ impl App {
     }
 
     fn update_tray(&mut self) {
-        if let (Some(t), Some(s)) = (&self.tray, &self.shelf) {
-            t.update(&s.engine);
+        if let Some(t) = &self.tray {
+            t.update(self.shelf.as_ref().map(|s| &s.engine), self.lock.is_some(), self.has_passcode());
         }
     }
 
@@ -608,6 +783,14 @@ impl App {
             let l = std::mem::take(&mut self.script.drops);
             self.take_in(l);
         }
+        // First, so that whoever comes back to it sees nothing.
+        self.lock_if_unused();
+        if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } | egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::MouseWheel { .. }))) {
+            self.used = SystemTime::now();
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::L)) {
+            self.lock_now();
+        }
         let size = ctx.content_rect().size();
         if !ctx.input(|i| i.viewport().maximized == Some(true) || i.viewport().fullscreen == Some(true)) {
             self.set.size = (size.x, size.y);
@@ -623,11 +806,39 @@ impl App {
 
         let all = ui.max_rect();
         ui.painter().rect_filled(all, 0.0, self.t.bg);
-        frame::edges(&ctx, &self.t);
+        let edge = frame::edges(&ctx, &self.t);
         let (top, full) = all.split_top_bottom_at_y(all.top() + frame::BAR);
         // Like the number of unread messages: what isn't in the channel yet.
-        let left = if let Screen::Main(f) = &self.screen { f.left() } else { 0 };
-        frame::bar(ui, &self.t, top, &if left > 0 { format!("Teleshelf ({left})") } else { "Teleshelf".into() });
+        let left = if let (Screen::Main(f), None) = (&self.screen, &self.lock) { f.left() } else { 0 };
+        if frame::bar(ui, &self.t, top, &if left > 0 { format!("Teleshelf ({left})") } else { "Teleshelf".into() }, self.has_passcode() && self.lock.is_none()) {
+            self.lock_now();
+        }
+        let mut lock = self.lock.take();
+        if let Some(l) = &mut lock {
+            l.draw(self, ui, full);
+            self.lock = lock;
+        } else {
+            self.draw_screen(ui, full);
+        }
+        self.draw_toast(ui, full);
+        frame::pointer(&ctx, edge);
+        #[cfg(debug_assertions)]
+        {
+            self.script.cursor = ctx.output(|o| o.cursor_icon);
+            self.script.place = match &self.screen {
+                _ if self.lock.is_some() => "Locked".into(),
+                Screen::Setup(s) => s.place(),
+                Screen::Main(_) => format!("Main {}", if self.shelf.as_ref().is_some_and(|s| s.engine.is_ready()) { "ready" } else { "" }),
+                Screen::Opening => "Opening".into(),
+                Screen::Stuck(w) => format!("Stuck {w}"),
+            };
+        }
+        // The things that change by themselves: speeds, times.
+        ctx.request_repaint_after(Duration::from_secs(if self.shelf.is_some() { 2 } else { 10 }));
+    }
+
+    fn draw_screen(&mut self, ui: &mut egui::Ui, full: egui::Rect) {
+        let ctx = ui.ctx().clone();
         let mut screen = std::mem::replace(&mut self.screen, Screen::Opening);
         match &mut screen {
             Screen::Opening => {
@@ -647,18 +858,6 @@ impl App {
         if matches!(self.screen, Screen::Opening) {
             self.screen = screen;
         }
-        self.draw_toast(ui, full);
-        #[cfg(debug_assertions)]
-        {
-            self.script.place = match &self.screen {
-                Screen::Setup(s) => s.place(),
-                Screen::Main(_) => format!("Main {}", if self.shelf.as_ref().is_some_and(|s| s.engine.is_ready()) { "ready" } else { "" }),
-                Screen::Opening => "Opening".into(),
-                Screen::Stuck(w) => format!("Stuck {w}"),
-            };
-        }
-        // The things that change by themselves: speeds, times.
-        ctx.request_repaint_after(Duration::from_secs(if self.shelf.is_some() { 2 } else { 10 }));
     }
 
     fn stuck(&mut self, ui: &mut egui::Ui, full: egui::Rect, why: &str) {
@@ -702,6 +901,12 @@ impl App {
             self.toast = None;
         }
     }
+}
+
+/// Only where tasks can be started.
+fn opened(home: &Home, set: &Settings, secrets: Secrets) -> anyhow::Result<Option<Opened>> {
+    let (engine, tg) = home.open(set, &secrets)?;
+    Ok(Some(Opened { engine, tg, secrets }))
 }
 
 /// The app's own picture.
