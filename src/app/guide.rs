@@ -224,7 +224,7 @@ pub fn needs(f: &mut Flow) {
 }
 
 pub fn daily(f: &mut Flow) {
-    f.point(Ic::Drop, COLOURS[2], "Adding files", "Drop files or whole folders on the window. Folders show up on the left like chats. Files dropped outside a folder land in **Quick drop**.");
+    f.point(Ic::Drop, COLOURS[2], "Adding files", "Drop files or whole folders on the window. Folders show up on the left like chats. Files dropped outside a folder land in **Quick drop**, which is **All files** in the cloud look.");
     f.point(Ic::Home, COLOURS[0], "The folder on your computer", "**~/Teleshelf** is the same shelf. Open, save and edit files there with any program, and the changes go up by themselves.");
     f.point(Ic::Screen, COLOURS[3], "Without a connection", "Right-click a file or folder and choose **Keep on this PC** to always have it here. **Free up space here** does the opposite: it stays in the channel only.");
     f.point(Ic::Trash, COLOURS[1], "Deleting", "Deleted files wait in the trash, where you can put them back. After 30 days they leave the channel too. You can change that in the settings.");

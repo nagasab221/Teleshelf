@@ -30,6 +30,21 @@ pub fn part_of(done: u64, all: u64) -> String {
     }
 }
 
+/// 12345 as 12,345.
+pub fn number(n: usize) -> String {
+    let s = n.to_string();
+    s.bytes().enumerate().flat_map(|(i, b)| (i > 0 && (s.len() - i) % 3 == 0).then_some(',').into_iter().chain([b as char])).collect()
+}
+
+/// Only the first two digits of a speed: the others never stand still.
+pub fn about(n: f64) -> u64 {
+    if n < 100.0 {
+        return n as u64;
+    }
+    let k = 10f64.powi(n.log10() as i32 - 1);
+    ((n / k).round() * k) as u64
+}
+
 pub fn count(n: usize, one: &str, many: &str) -> String {
     format!("{} {}", grouped(n), if n == 1 { one } else { many })
 }

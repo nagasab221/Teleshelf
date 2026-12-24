@@ -35,7 +35,7 @@ fn focus_line(ui: &Ui, t: &Th, r: &Response, round: f32) {
 pub fn button_at(ui: &mut Ui, t: &Th, rect: Rect, label: &str, kind: Kind, on: bool) -> Response {
     let r = ui.interact(rect, Id::unique(("button", label, rect.min.x as i32, rect.min.y as i32)), if on { Sense::click() } else { Sense::hover() });
     let h = if on { glow(ui, &r) } else { 0.0 };
-    let round = (rect.height() / 2.0).min(10.0);
+    let round = (rect.height() / 2.0).min(7.0);
     let (fill, ink) = match kind {
         Kind::Main => (mix(t.button, Color32::WHITE, h * 0.10), Th::ON),
         Kind::Soft if t.dark => (mix(t.soft, t.accent, h * 0.12), t.ink),
@@ -187,10 +187,16 @@ pub fn gap(ui: &mut Ui, t: &Th) {
     ui.painter().hline(r.x_range().shrink(6.0), r.center().y, Stroke::new(1.0, t.line));
 }
 
-/// Folder picture: a coloured, rounded square.
+/// The circle of one of several things to choose from.
+pub fn ring_button(p: &egui::Painter, t: &Th, at: egui::Pos2, on: bool) {
+    let (w, c) = if on { (5.5, t.accent) } else { (1.8, t.sub) };
+    p.circle_stroke(at, 9.5 - w / 2.0, Stroke::new(w, c));
+}
+
+/// Folder picture: a coloured ball.
 pub fn badge(p: &egui::Painter, center: egui::Pos2, size: f32, color: Color32, i: Ic) {
-    p.rect_filled(Rect::from_center_size(center, vec2(size, size)), size * 0.31, color);
-    icon(p, i, center, size * 0.56, Th::ON);
+    ball(p, center, size / 2.0, color);
+    icon(p, i, center, size * 0.52, Th::ON);
 }
 
 /// File picture: a coloured disc.

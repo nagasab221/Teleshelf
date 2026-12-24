@@ -125,7 +125,7 @@ impl Viewer {
             (Some(Some(b)), _) => picture(&p, b, r, 0.0.into()),
             (_, Some(s)) => picture(&p, s, r, 0.0.into()),
             _ => {
-                p.rect_filled(r, 8.0, t.bubble);
+                p.rect_filled(r, 8.0, t.soft);
                 icon(&p, Ic::Photo, r.center(), 40.0, t.sub);
             }
         }

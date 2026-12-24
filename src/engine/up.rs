@@ -453,6 +453,7 @@ impl Engine {
     fn finish(&self, id: Id, sid: Id) -> Result<(), Stop> {
         let mut c = self.change();
         let Some(p) = c.st.here.get(&id).and_then(|h| h.pending.clone()).filter(|p| p.content.sid == sid) else { return Err(Stop::Gone) };
+        let size = p.content.size;
         let mut content = p.content;
         content.parts.shrink_to_fit();
         let old = c.st.index.edit(id, true, |i| i.content.replace(content)).flatten();
@@ -461,6 +462,7 @@ impl Engine {
             self.forget_content(&old);
         }
         c.st.set_here(id, |h| h.pending = None);
+        c.st.done_one(size);
         Ok(())
     }
 }

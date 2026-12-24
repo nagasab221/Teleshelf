@@ -7,7 +7,7 @@ use super::widgets::*;
 use super::{Msg, Opened, Post, nice, open_outside};
 use crate::crypto::RecoveryKey;
 use crate::engine::{Fit, fits};
-use crate::home::{Home, Secrets, Settings};
+use crate::home::{Look, Home, Secrets, Settings};
 use crate::remote::Remote;
 use crate::tg::{Channel, Creds, Error, Patience, Tg, Trouble};
 use eframe::egui::{self, Align2, Id as EId, Key, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -45,6 +45,7 @@ enum Page {
     Bot,
     Channel,
     Key,
+    Look,
     Pc,
     Ready,
 }
@@ -60,6 +61,7 @@ impl Page {
             Page::Bot => "Your bot",
             Page::Channel => "Your channel",
             Page::Key => "Recovery key",
+            Page::Look => "Look",
             Page::Pc => "This computer",
             Page::Ready => "Using it",
         }
@@ -89,6 +91,8 @@ pub struct Setup {
     copied: bool,
     folder: PathBuf,
     folder_on: bool,
+    look: Look,
+    pub light: bool,
     cache: String,
     tray: bool,
     autostart: bool,
@@ -147,9 +151,14 @@ fn channel_in(s: &str) -> Option<i64> {
 
 impl Setup {
     pub fn new(set: &Settings) -> Setup {
+        // To look at a page without all that comes before it.
+        #[cfg(debug_assertions)]
+        let page = if std::env::var_os("TELESHELF_LOOK_PAGE").is_some() { Page::Look } else { Page::Hello };
+        #[cfg(not(debug_assertions))]
+        let page = Page::Hello;
         Setup {
             way: Way::First,
-            page: Page::Hello,
+            page,
             been: 0,
             agreed: false,
             id: String::new(),
@@ -167,6 +176,8 @@ impl Setup {
             copied: false,
             folder: set.folder.clone(),
             folder_on: set.folder_on,
+            look: set.look,
+            light: set.light,
             cache: format!("{}", set.limits.cache / 1_000_000_000),
             tray: set.tray,
             autostart: set.autostart,
@@ -213,8 +224,8 @@ impl Setup {
 
     fn pages(&self) -> &'static [Page] {
         match self.way {
-            Way::First => &[Page::How, Page::Risks, Page::Needs, Page::Api, Page::Bot, Page::Channel, Page::Key, Page::Pc, Page::Ready],
-            _ => &[Page::Api, Page::Bot, Page::Channel, Page::Key, Page::Pc],
+            Way::First => &[Page::How, Page::Risks, Page::Needs, Page::Api, Page::Bot, Page::Channel, Page::Key, Page::Look, Page::Pc, Page::Ready],
+            _ => &[Page::Api, Page::Bot, Page::Channel, Page::Key, Page::Look, Page::Pc],
         }
     }
     fn at(&self) -> usize {
@@ -495,6 +506,8 @@ impl Setup {
         set.bot = tg.me.lock().clone();
         set.folder = self.folder.clone();
         set.folder_on = self.folder_on;
+        set.look = self.look;
+        set.light = self.light;
         set.tray = self.tray;
         set.autostart = self.autostart;
         if let Ok(n) = self.cache.trim().replace(',', ".").parse::<f64>() {
@@ -520,7 +533,7 @@ impl Setup {
 
     pub fn draw(&mut self, ui: &mut Ui, full: Rect, t: &Th, rt: &tokio::runtime::Handle, post: &Post, home: &Home) {
         let t = *t;
-        ui.painter().rect_filled(full, 0.0, t.chat);
+        ui.painter().rect_filled(full, 0.0, t.page());
         if self.page == Page::Hello {
             return self.hello(ui, full, &t);
         }
@@ -941,6 +954,19 @@ impl Setup {
                 }
                 enter = pressed(f.ui, &q);
                 self.result(f);
+            }
+            Page::Look => {
+                f.title("How should it look?");
+                f.para("Both show the same files. You can switch in the settings at any time.");
+                let t = f.t;
+                f.y += 4.0;
+                f.y += super::looks::choose(f.ui, &t, pos2(f.x, f.y), f.w, &mut self.look) + 16.0;
+                let mut dark = !self.light;
+                text(f.ui.painter(), pos2(f.x + 2.0, f.y + 12.0), Align2::LEFT_CENTER, "Night mode", 13.5, W::M, t.ink, 200.0);
+                if switch_at(f.ui, &t, pos2(f.x + 130.0, f.y + 12.0), "Night mode", &mut dark).changed() {
+                    self.light = !dark;
+                }
+                f.y += 30.0;
             }
             Page::Pc => {
                 f.title("On this computer");

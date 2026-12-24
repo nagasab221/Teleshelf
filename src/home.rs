@@ -22,6 +22,7 @@ pub struct Settings {
     pub folder_on: bool,
     pub limits: Limits,
     pub light: bool,
+    pub look: Look,
     pub view: View,
     pub about: bool,
     /// Closing the window leaves it running.
@@ -29,6 +30,16 @@ pub struct Settings {
     pub autostart: bool,
     pub size: (f32, f32),
     pub paused: bool,
+}
+
+/// How the window is laid out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Look {
+    /// Folders are chats, files are messages in them.
+    #[default]
+    Chat,
+    /// Like a cloud drive: a tree of folders, and cards.
+    Cloud,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,7 +52,7 @@ pub enum View {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { channel: 0, channel_title: String::new(), bot: String::new(), folder: home().join("Teleshelf"), folder_on: true, limits: Limits::default(), light: false, view: View::Chat, about: true, tray: true, autostart: true, size: (1180.0, 760.0), paused: false }
+        Settings { channel: 0, channel_title: String::new(), bot: String::new(), folder: home().join("Teleshelf"), folder_on: true, limits: Limits::default(), light: false, look: Look::Chat, view: View::Chat, about: true, tray: true, autostart: true, size: (1180.0, 760.0), paused: false }
     }
 }
 

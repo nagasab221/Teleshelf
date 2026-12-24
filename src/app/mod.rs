@@ -4,7 +4,9 @@ mod dialogs;
 #[cfg(target_os = "linux")]
 mod dnd;
 mod files;
+mod frame;
 mod guide;
+mod looks;
 mod pictures;
 mod prefs;
 #[cfg(debug_assertions)]
@@ -192,7 +194,7 @@ pub fn run(home: Home, rt: &tokio::runtime::Runtime, door: Door, wish: Wish, hid
 fn options(s: &Settings) -> eframe::NativeOptions {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/teleshelf-256.png")).expect("a good picture");
     let mut o = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Teleshelf").with_app_id("teleshelf").with_icon(icon).with_inner_size([s.size.0, s.size.1]).with_min_inner_size([640.0, 440.0]),
+        viewport: egui::ViewportBuilder::default().with_title("Teleshelf").with_app_id("teleshelf").with_icon(icon).with_inner_size([s.size.0, s.size.1]).with_min_inner_size([640.0, 440.0]).with_decorations(false),
         ..Default::default()
     };
     // Waiting for the screen hangs for as long as the window is minimized.
@@ -207,8 +209,9 @@ const FRAME: Duration = Duration::from_micros(6900);
 struct Shell(Rc<RefCell<App>>, Instant);
 
 impl eframe::App for Shell {
-    #[cfg(debug_assertions)]
     fn raw_input_hook(&mut self, ctx: &Context, raw: &mut egui::RawInput) {
+        frame::let_go(ctx, raw);
+        #[cfg(debug_assertions)]
         self.0.borrow_mut().script.feed(ctx, raw);
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -567,15 +570,26 @@ impl App {
             self.say(n);
         }
 
-        let full = ui.max_rect();
-        ui.painter().rect_filled(full, 0.0, self.t.bg);
+        let all = ui.max_rect();
+        ui.painter().rect_filled(all, 0.0, self.t.bg);
+        frame::edges(&ctx, &self.t);
+        let (top, full) = all.split_top_bottom_at_y(all.top() + frame::BAR);
+        // Like the number of unread messages: what isn't in the channel yet.
+        let left = if let Screen::Main(f) = &self.screen { f.left() } else { 0 };
+        frame::bar(ui, &self.t, top, &if left > 0 { format!("Teleshelf ({left})") } else { "Teleshelf".into() });
         let mut screen = std::mem::replace(&mut self.screen, Screen::Opening);
         match &mut screen {
             Screen::Opening => {
                 theme::text(ui.painter(), full.center(), egui::Align2::CENTER_CENTER, "Opening your shelf…", 14.0, theme::W::N, self.t.sub, 400.0);
             }
             Screen::Stuck(why) => self.stuck(ui, full, why),
-            Screen::Setup(s) => s.draw(ui, full, &self.t, &self.rt, &self.post, &self.home),
+            Screen::Setup(s) => {
+                s.draw(ui, full, &self.t, &self.rt, &self.post, &self.home);
+                if s.light == self.t.dark {
+                    self.t = if s.light { theme::LIGHT } else { theme::DARK };
+                    theme::style(&ctx, &self.t);
+                }
+            }
             Screen::Main(f) => f.draw(self, ui, full),
         }
         // Unless something in there went on to the next one.

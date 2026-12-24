@@ -58,7 +58,7 @@ impl Dialog {
             ui.painter().rect_filled(full, 0.0, Color32::from_black_alpha(if t.dark { 70 } else { 60 }));
             let r = Rect::from_center_size(full.center(), size);
             ui.interact(r, EId::unique("dialog itself"), Sense::click());
-            ui.painter().rect(r, 14.0, if t.dark { t.side } else { t.bg }, Stroke::new(1.0, t.line), StrokeKind::Inside);
+            ui.painter().rect(r, 10.0, if t.dark { t.side } else { t.bg }, Stroke::new(1.0, t.line), StrokeKind::Inside);
             let esc = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
             let enter = ui.input(|i| i.key_pressed(Key::Enter));
             if behind.clicked() || esc {
@@ -140,7 +140,7 @@ impl Dialog {
                     let b = Rect::from_min_size(pos2(c.left() + (n % 8) as f32 * 43.5, c.top() + 100.0 + (n / 8) as f32 * 46.0), vec2(40.0, 40.0));
                     let q = ui.interact(b, EId::unique(("picture", n)), Sense::click());
                     let on = look.1 as usize == n;
-                    ui.painter().rect_filled(b, 9.0, if on { t.mark } else if q.hovered() { t.soft } else { t.soft.gamma_multiply(0.55) });
+                    ui.painter().rect_filled(b, 9.0, if on { t.pick() } else if q.hovered() { t.soft } else { t.soft.gamma_multiply(0.55) });
                     icon(ui.painter(), *i, b.center(), 20.0, if on { t.link } else { t.ink });
                     if q.clicked() {
                         look.1 = n as u8;
@@ -209,7 +209,7 @@ impl Dialog {
                         let (id, name, deep, look) = &folders[n];
                         let (b, q) = ui.allocate_exact_size(vec2(area.width(), 32.0), Sense::click());
                         if n == *at || q.hovered() {
-                            ui.painter().rect_filled(b, 8.0, if n == *at { t.mark } else { t.soft.gamma_multiply(0.5) });
+                            ui.painter().rect_filled(b, 8.0, if n == *at { t.pick() } else { t.soft.gamma_multiply(0.5) });
                         }
                         let x = b.left() + 20.0 + *deep as f32 * 18.0;
                         badge(ui.painter(), pos2(x, b.center().y), 21.0, look.0, look.1);
@@ -273,7 +273,7 @@ impl Dialog {
                 u.set_clip_rect(area);
                 egui::ScrollArea::vertical().id_salt(("guide", *page)).auto_shrink(false).show(&mut u, |ui| {
                     let top = ui.min_rect().min;
-                    let mut f = super::guide::Flow { x: c.left(), w: c.width(), y: top.y + 18.0, t: Th { side: t.chat, line: t.chat, ..t }, ui };
+                    let mut f = super::guide::Flow { x: c.left(), w: c.width(), y: top.y + 18.0, t: Th { side: t.page(), line: t.page(), ..t }, ui };
                     super::guide::PAGES[*page].1(&mut f);
                     let end = f.y + 8.0;
                     ui.allocate_rect(Rect::from_min_max(top, pos2(top.x + 10.0, end)), Sense::hover());

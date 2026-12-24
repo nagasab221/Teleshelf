@@ -344,7 +344,10 @@ impl Engine {
             let mut st = self.st.lock();
             st.gets.iter_mut().filter(|x| x.no == g.no).for_each(|x| x.active = false);
             match r {
-                Some(Ok(())) => st.gets.retain(|x| x.no != g.no),
+                Some(Ok(())) => {
+                    st.gets.retain(|x| x.no != g.no);
+                    st.done_one(g.content.size);
+                }
                 Some(Err(ReadError::Offline)) | None => {}
                 Some(Err(e)) => st.gets.iter_mut().filter(|x| x.no == g.no).for_each(|x| x.failed = Some(e.to_string())),
             }

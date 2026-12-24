@@ -94,6 +94,9 @@ struct State {
     /// speaks of them.
     litter: Vec<i32>,
     gets: Vec<Get>,
+    /// What's done of all that was asked for since there was last nothing to
+    /// do: files and bytes.
+    batch: (u32, u64),
     next_get: u64,
     lists: Vec<i32>,
     published: u64,
@@ -120,6 +123,28 @@ impl State {
             self.index.set_meta("litter", &self.litter);
         }
     }
+    /// One more is done. When it was the last, counting starts afresh.
+    fn done_one(&mut self, size: u64) {
+        let more = self.gets.iter().any(|g| g.failed.is_none()) || self.here.values().any(|h| h.pending.as_ref().is_some_and(|p| p.failed.is_none()));
+        self.batch = if more { (self.batch.0 + 1, self.batch.1 + size) } else { (0, 0) };
+        self.index.set_meta("batch", &self.batch);
+    }
+    /// From before this was counted: the files that went up in one go with
+    /// those that still wait.
+    fn guess_batch(&self) -> (u32, u64) {
+        let Some(mut at) = self.here.values().filter_map(|h| h.pending.as_ref()).map(|p| p.queued).max() else { return (0, 0) };
+        let mut up: Vec<(i64, u64)> = self.index.all().filter(|i| i.is_up()).filter_map(|i| Some((i.added, i.content.as_ref()?.size))).collect();
+        up.sort_unstable_by_key(|f| std::cmp::Reverse(f.0));
+        let mut sum = (0, 0);
+        for (added, size) in up {
+            if at - added > 600_000 {
+                break;
+            }
+            at = at.min(added);
+            sum = (sum.0 + 1, sum.1 + size);
+        }
+        sum
+    }
     fn save_gets(&self) {
         self.index.set_meta("gets", &self.gets);
     }
@@ -137,7 +162,7 @@ impl State {
 pub struct Meter(Mutex<VecDeque<(Instant, u64)>>);
 
 impl Meter {
-    const OVER: Duration = Duration::from_secs(6);
+    const OVER: Duration = Duration::from_secs(30);
     pub fn add(&self, n: usize) {
         let mut q = self.0.lock();
         q.push_back((Instant::now(), n as u64));
@@ -292,6 +317,7 @@ impl Engine {
             here,
             litter: index.meta("litter").unwrap_or_default(),
             gets: index.meta("gets").unwrap_or_default(),
+            batch: (0, 0),
             next_get: 1,
             lists: index.meta("lists").unwrap_or_default(),
             published: 0,
@@ -299,6 +325,7 @@ impl Engine {
             first_change: None,
             index,
         };
+        st.batch = st.index.meta("batch").unwrap_or_else(|| st.guess_batch());
         st.next_get = st.gets.iter().map(|g| g.no).max().unwrap_or(0) + 1;
         st.index.shared_changes = st.index.meta::<bool>("unpublished").unwrap_or(false) as u64;
         let e = Arc::new_cyclic(|me| Engine {
@@ -478,8 +505,12 @@ impl Engine {
         self.st.lock().content(id).cloned()
     }
 
+    /// Files and bytes that are done of what's under way.
+    pub fn batch(&self) -> (u32, u64) {
+        self.st.lock().batch
+    }
     pub fn transfers(&self) -> Vec<Transfer> {
-        let st = self.st.lock();
+        let mut st = self.st.lock();
         let ups = self.ups.lock();
         let paused = self.paused.load(Relaxed);
         let mut out: Vec<(i64, Transfer)> = vec![];
@@ -512,6 +543,11 @@ impl Engine {
                 GetKind::Keep => st.index.get(g.id).map_or(String::new(), |i| i.name.clone()),
             };
             out.push((g.queued, Transfer { id: g.id, name, done, size: g.content.size, state, part: 1, parts: 1, kind }));
+        }
+        // The rest was deleted before it was done.
+        if out.is_empty() && st.batch != (0, 0) {
+            st.batch = (0, 0);
+            st.index.set_meta("batch", &st.batch);
         }
         // What's moving first, then in the order it was asked for.
         out.sort_by_key(|(q, t)| (!matches!(t.state, Going2::Now), matches!(t.state, Going2::Failed(_)), *q));
@@ -863,4 +899,27 @@ pub fn free_at(p: &Path) -> Option<u64> {
     // SAFETY: a plain struct of numbers, filled by the call.
     let mut v: libc::statvfs = unsafe { std::mem::zeroed() };
     (unsafe { libc::statvfs(p.as_ptr(), &mut v) } == 0).then_some(v.f_bavail as u64 * v.f_frsize as u64)
+}
+
+/// How far a shelf is, read from outside while the app runs. Changes nothing.
+/// The files still waiting, with why if they failed, and those that are up.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+#[allow(clippy::type_complexity)]
+pub fn peek(db: &Path) -> anyhow::Result<(Vec<(Id, u64, Option<String>, Source)>, Vec<crate::model::Item>)> {
+    use rusqlite::{Connection, OpenFlags};
+    let db = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    let mut waiting = vec![];
+    for r in db.prepare("SELECT id, data FROM here")?.query_map([], |r| Ok((r.get::<_, [u8; 16]>(0)?, r.get::<_, Vec<u8>>(1)?)))? {
+        let (id, d) = r?;
+        if let Some(p) = postcard::from_bytes::<Here>(&d)?.pending {
+            waiting.push((Id(id), p.content.size, p.failed, p.source));
+        }
+    }
+    let mut items = vec![];
+    for r in db.prepare("SELECT data FROM items")?.query_map([], |r| r.get::<_, Vec<u8>>(0))? {
+        items.push(postcard::from_bytes(&r?)?);
+    }
+    Ok((waiting, items))
 }

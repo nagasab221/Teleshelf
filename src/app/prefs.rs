@@ -4,6 +4,7 @@ use super::dialogs::Dialog;
 use super::theme::*;
 use super::widgets::*;
 use super::{App, Msg, nice, show};
+use crate::home::Look;
 use crate::engine::Engine;
 use crate::model::Id;
 use eframe::egui::{self, Align2, Id as EId, Rect, Stroke, Ui, pos2, vec2};
@@ -127,7 +128,7 @@ impl Prefs {
 
     pub fn draw(&mut self, app: &mut App, e: &Arc<Engine>, ui: &mut Ui, r: Rect, dialog: &mut Option<Dialog>) {
         let t = app.t;
-        ui.painter().rect_filled(r, 0.0, t.chat);
+        ui.painter().rect_filled(r, 0.0, t.page());
         let head = Rect::from_min_size(r.min, vec2(r.width(), 54.0));
         ui.painter().rect_filled(head, 0.0, if t.dark { t.side } else { t.bg });
         ui.painter().hline(r.x_range(), head.bottom(), Stroke::new(1.0, if t.dark { t.rail } else { t.line }));
@@ -246,6 +247,11 @@ impl Prefs {
                 let q = c.line("Guide", "How it works, what to do every day, and what if something breaks.");
                 if c.button(q, "Open", Kind::Soft) {
                     *dialog = Some(Dialog::Guide { page: 1 });
+                }
+                c.rule();
+                let q = c.line("Look", "Folders as chats like Telegram, or a tree and cards like a cloud drive.");
+                if c.choice(q, "look", &[(Look::Chat, "Chat"), (Look::Cloud, "Cloud")], &mut app.set.look) {
+                    save = true;
                 }
                 c.rule();
                 let q = c.line("Colours", "");

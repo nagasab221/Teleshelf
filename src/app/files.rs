@@ -1,5 +1,8 @@
 //! The shelf: folders on the left like chats, what's in them on the right.
 
+#[path = "cloud.rs"]
+mod cloud;
+
 use super::dialogs::Dialog;
 use super::pictures::Pictures;
 use super::prefs::Prefs;
@@ -8,7 +11,7 @@ use super::viewer::Viewer;
 use super::widgets::*;
 use super::{App, show};
 use crate::engine::{Engine, Going2, Marks, Peek, Transfer, Way};
-use crate::home::View;
+use crate::home::{Look, View};
 use crate::media::{self, Kind as Sort};
 use crate::model::{Facts, Id, Item, now};
 use eframe::egui::{self, Align2, Color32, CornerRadius, Id as EId, Key, Modifiers, Painter, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -22,6 +25,8 @@ pub enum Page {
     #[default]
     Shelf,
     Only(Pile),
+    /// What was added last, wherever it is. Only in the cloud look.
+    Recent,
     Trash,
     Transfers,
     Prefs,
@@ -117,6 +122,14 @@ struct Sum {
 struct Sums {
     of: HashMap<Id, Sum>,
 
+}
+
+/// How much is in the folders.
+fn weigh(rows: &mut [Row], sums: &Sums) {
+    for r in rows.iter_mut().filter(|r| r.dir) {
+        let s = sums.of.get(&r.id);
+        (r.size, r.parts) = s.map_or((0, 0), |s| (s.size, s.files as u32));
+    }
 }
 
 fn sums(e: &Engine) -> Sums {
@@ -217,6 +230,7 @@ struct Key2 {
     page: Page,
     search: String,
     sort: Option<(u8, bool)>,
+    cloud: bool,
 }
 
 #[derive(Default)]
@@ -235,6 +249,7 @@ pub struct Files {
     turn: u64,
     sums: Arc<parking_lot::Mutex<Arc<Sums>>>,
     sums_key: Option<u64>,
+    weighed: Option<Arc<Sums>>,
     sums_at: Option<Instant>,
     sums_busy: Arc<AtomicBool>,
     moving: HashMap<Id, Transfer>,
@@ -249,6 +264,15 @@ pub struct Files {
     scroll_to: Option<Id>,
     acts: Vec<Act>,
     facts: Option<(u64, Id, FolderFacts)>,
+    drawer: bool,
+    /// Whether it looks like a cloud drive.
+    cloud: bool,
+    tree: cloud::Tree,
+    lately: Vec<Row>,
+    /// The speed that's shown, and since when.
+    pace: Option<(Instant, f64)>,
+    /// Scroll all the way down.
+    to_newest: bool,
 }
 
 #[derive(Clone, Default)]
@@ -268,14 +292,23 @@ impl Default for Id2 {
     }
 }
 
-const BUBBLE: f32 = 400.0;
+const BUBBLE: f32 = 420.0;
 const MEDIA: f32 = 340.0;
+/// The bars at the top of all parts.
+pub const HEAD: f32 = 54.0;
+/// A folder on the left.
+const LINE: f32 = 60.0;
 
 impl Files {
     pub fn folder(&self) -> Id {
         if self.page == Page::Shelf { self.at.0 } else { Id::ROOT }
     }
+    /// How many files aren't in the channel yet.
+    pub fn left(&self) -> usize {
+        self.moving.len()
+    }
     pub fn new_window(&mut self) {
+        self.drawer = false;
         self.pics.new_window();
         self.viewer = None;
         self.sel.clear();
@@ -290,12 +323,22 @@ impl Files {
         let Some(s) = &app.shelf else { return };
         let e = s.engine.clone();
         self.pics.frame(ui.ctx());
+        if self.cloud != (app.set.look == Look::Cloud) {
+            self.cloud = !self.cloud;
+            self.facts = None;
+        }
+        if !self.cloud && self.page == Page::Recent {
+            self.page = Page::Shelf;
+        }
         self.refresh(app, &e, ui.ctx());
         let t = app.t;
 
         let rail = Rect::from_min_max(full.min, pos2(full.left() + 68.0, full.bottom()));
         let list_w = if full.width() < 960.0 { 236.0 } else { 300.0 };
-        let side = Rect::from_min_max(rail.right_top(), pos2(rail.right() + list_w, full.bottom()));
+        let mut side = Rect::from_min_max(rail.right_top(), pos2(rail.right() + list_w, full.bottom()));
+        if self.cloud {
+            side = Rect::from_min_size(full.min, vec2(if full.width() < 800.0 { 208.0 } else { cloud::SIDE }, full.height()));
+        }
         let about = app.set.about && full.width() >= 1000.0 && !matches!(self.page, Page::Prefs | Page::Transfers) && self.search.is_empty();
         let mut main = Rect::from_min_max(side.right_top(), full.max);
         let info = about.then(|| {
@@ -303,11 +346,14 @@ impl Files {
             main.max.x = r.left();
             r
         });
-        let live = self.dialog.is_none() && self.viewer.is_none();
+        let live = self.dialog.is_none() && self.viewer.is_none() && !self.drawer;
         let p = ui.painter().clone();
-        p.rect_filled(rail, 0.0, t.rail);
-        p.rect_filled(side, 0.0, t.side);
-        p.rect_filled(main, 0.0, t.chat);
+        if self.cloud {
+            p.rect_filled(side, 0.0, if t.dark { t.rail } else { t.side });
+        } else {
+            p.rect_filled(rail, 0.0, t.rail);
+            p.rect_filled(side, 0.0, t.side);
+        }
         self.drop_on = None;
         ui.scope(|ui| {
             if !live {
@@ -315,13 +361,22 @@ impl Files {
             }
             // Disabled things fade; behind a window they needn't.
             ui.style_mut().visuals.disabled_alpha = 1.0;
-            self.rail(app, ui, rail);
-            self.side(app, &e, ui, side);
+            if self.cloud {
+                self.places(app, &e, ui, side);
+            } else {
+                self.rail(app, ui, rail);
+                self.side(app, &e, ui, side);
+            }
             if self.page == Page::Prefs {
                 let mut prefs = std::mem::take(&mut self.prefs);
                 prefs.draw(app, &e, ui, main, &mut self.dialog);
                 self.prefs = prefs;
             } else {
+                if self.cloud {
+                ui.painter().rect_filled(main, 0.0, t.page());
+            } else {
+                paper(ui, main, &t);
+            }
                 self.main(app, &e, ui, main);
             }
             if let Some(r) = info {
@@ -329,7 +384,8 @@ impl Files {
             }
         });
         if t.dark {
-            p.vline(main.left(), full.y_range(), Stroke::new(1.0, t.rail));
+            p.vline(main.left(), full.y_range(), Stroke::new(1.0, if self.cloud { t.edge() } else { t.rail }));
+            p.vline(main.right(), full.y_range(), Stroke::new(1.0, t.rail));
         } else {
             p.vline(main.left(), full.y_range(), Stroke::new(1.0, t.line));
             p.vline(main.right(), full.y_range(), Stroke::new(1.0, t.line));
@@ -347,6 +403,7 @@ impl Files {
         {
             self.viewer = Some(v);
         }
+        self.drawer(app, ui, full);
         for a in std::mem::take(&mut self.acts) {
             self.act(app, &e, a);
         }
@@ -365,17 +422,24 @@ impl Files {
         if self.at.0 != Id::ROOT && e.look(|ix| !ix.is_dir(self.at.0) || ix.in_trash(self.at.0)) {
             self.at = Id2::default();
         }
+        // An average that changes slowly, so that it can be read.
+        if self.pace.is_none_or(|p| p.0.elapsed() > Duration::from_secs(3)) {
+            let new = (e.up.speed() + e.down.speed()) as f64;
+            let old = self.pace.map(|p| p.1).filter(|p| *p > 1000.0 && new > 0.0);
+            self.pace = Some((Instant::now(), old.map_or(new, |p| p * 0.7 + new * 0.3)));
+        }
         if self.moving_at.is_none_or(|m| m.elapsed() > Duration::from_millis(180)) {
             self.moving_at = Some(Instant::now());
             self.transfers = e.transfers();
             self.moving = self.transfers.iter().filter(|t| t.kind == Way::Up).map(|t| (t.id, t.clone())).collect();
         }
-        let key = Key2 { changes, at: Some(self.at.0), page: self.page, search: self.search.trim().to_lowercase(), sort: self.sort.map(|(c, d)| (c as u8, d)) };
+        let key = Key2 { changes, at: Some(self.at.0), page: self.page, search: self.search.trim().to_lowercase(), cloud: self.cloud, sort: self.sort.map(|(c, d)| (c as u8, d)) };
         let same_place = Key2 { changes: self.key.changes, ..key.clone() } == self.key;
         // Large folders aren't gone through again at every step of an upload.
         let pause = Duration::from_millis((self.rows.len() / 40).min(700) as u64);
         if key != self.key && (!same_place || self.built.is_none_or(|b| b.elapsed() >= pause)) {
             self.rows = self.collect(e, &key, app.set.view);
+            self.lately = if self.cloud && key.page == Page::Shelf && self.at.0 == Id::ROOT && key.search.is_empty() { lately(e, 12) } else { vec![] };
             if !same_place {
                 self.sel.clear();
                 self.anchor = None;
@@ -390,6 +454,16 @@ impl Files {
             ctx.request_repaint_after(pause);
         }
 
+        // Counting takes a while; the folders are there before it's done.
+        let known = self.sums.lock().clone();
+        if self.weighed.as_ref().is_none_or(|w| !Arc::ptr_eq(w, &known)) {
+            weigh(&mut self.rows, &known);
+            // Folders sorted by size move.
+            if self.sort.is_some_and(|s| s.0 == Col::Size) {
+                self.key.changes = u64::MAX;
+            }
+            self.weighed = Some(known);
+        }
         if self.sums_key != Some(changes) && !self.sums_busy.load(Relaxed) && self.sums_at.is_none_or(|a| a.elapsed() > Duration::from_millis(250)) {
             let first = self.sums_key.is_none();
             self.sums_key = Some(changes);
@@ -430,17 +504,15 @@ impl Files {
                 Page::Shelf => {
                     let at = self.at.0;
                     // At the top, the folders are on the left already.
-                    ix.children(at).filter(|i| !(at == Id::ROOT && i.is_dir())).map(|i| Row::new(p, i, false)).collect()
+                    ix.children(at).filter(|i| if k.cloud { !hidden(i) } else { !(at == Id::ROOT && i.is_dir()) }).map(|i| Row::new(p, i, false)).collect()
                 }
                 Page::Only(pile) => ix.all().filter(|i| !i.is_dir() && i.trashed == 0 && pile.has(media::kind(&i.name)) && !ix.in_trash(i.id)).map(|i| Row::new(p, i, true)).collect(),
+                Page::Recent => return newest(p, 1000),
                 Page::Trash => ix.trash().map(|i| Row::new(p, i, true)).collect(),
                 _ => vec![],
             }
         });
-        for r in rows.iter_mut().filter(|r| r.dir) {
-            r.size = sums.of.get(&r.id).map_or(0, |s| s.size);
-            r.parts = sums.of.get(&r.id).map_or(0, |s| s.files as u32);
-        }
+        weigh(&mut rows, &sums);
         let name = |a: &Row, b: &Row| natural(&a.name, &b.name);
         match self.sort {
             Some((c, down)) => rows.sort_by(|a, b| {
@@ -451,10 +523,11 @@ impl Files {
                 };
                 b.dir.cmp(&a.dir).then(if down { o.reverse() } else { o }).then_with(|| name(a, b))
             }),
+            None if k.page == Page::Recent => {}
             None if k.page == Page::Trash => rows.sort_by_key(|r| -r.trashed),
             None if !k.search.is_empty() => rows.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| name(a, b))),
             // A chat reads downwards to the newest; the others start with it.
-            None if k.page == Page::Shelf && view == View::Chat => rows.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| if a.dir { name(a, b) } else { a.added.cmp(&b.added).then_with(|| name(a, b)) })),
+            None if k.page == Page::Shelf && view == View::Chat && !k.cloud => rows.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| if a.dir { name(a, b) } else { a.added.cmp(&b.added).then_with(|| name(a, b)) })),
             None => rows.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| if a.dir { name(a, b) } else { b.modified.cmp(&a.modified).then_with(|| name(a, b)) })),
         }
         rows
@@ -565,7 +638,7 @@ impl Files {
             Act::Move(ids) => self.dialog = Some(Dialog::move_to(ids)),
             Act::MoveTo(ids, to) => {
                 e.move_to(&ids, to);
-                let place = if to == Id::ROOT { "Quick drop".into() } else { e.look(|ix| ix.get(to).map(|i| i.name.clone())).unwrap_or_default() };
+                let place = if to == Id::ROOT { self.top_name().to_string() } else { e.look(|ix| ix.get(to).map(|i| i.name.clone())).unwrap_or_default() };
                 app.say(format!("Moved to {place}"));
                 self.sel.clear();
             }
@@ -675,32 +748,124 @@ impl Files {
 
     fn rail(&mut self, app: &mut App, ui: &mut Ui, r: Rect) {
         let t = app.t;
-        let mut y = r.top() + 10.0;
+        let b = Rect::from_min_size(r.min, vec2(r.width(), HEAD));
+        let q = ui.interact(b, EId::unique("menu"), Sense::click()).on_hover_text("Menu");
+        named(&q, "Menu");
+        let h = ui.ctx().animate_bool_with_time(q.id, q.hovered() || q.has_focus(), 0.1);
+        if q.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        icon(ui.painter(), Ic::Menu, b.center(), 23.0, mix(t.rail_ink, t.rail_on, h * 0.6));
+        if q.clicked() {
+            self.drawer = true;
+        }
         let shelf = self.page == Page::Shelf || self.page == Page::Transfers;
         let at = |ui: &mut Ui, y: f32, name: &str, i: Ic, on: bool| {
-            let b = Rect::from_min_size(pos2(r.left() + 4.0, y), vec2(60.0, 50.0));
+            let b = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 54.0));
             let q = ui.interact(b, EId::unique(("rail", name)), Sense::click());
             let h = ui.ctx().animate_bool_with_time(q.id, q.hovered() || q.has_focus(), 0.1);
             if q.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            let fill = if on { mix(t.rail, t.accent, 0.16) } else { mix(t.rail, t.ink, h * 0.06) };
-            let ink = if on { t.link } else { mix(t.sub, t.ink, h * 0.6) };
-            ui.painter().rect_filled(b, 10.0, fill);
-            icon(ui.painter(), i, pos2(b.center().x, b.top() + 19.0), 20.0, ink);
-            text(ui.painter(), pos2(b.center().x, b.top() + 38.0), Align2::CENTER_CENTER, name, 11.0, W::N, ink, 58.0);
+            let ink = if on { t.rail_on } else { mix(t.rail_ink, t.rail_on, h * 0.35) };
+            ui.painter().rect_filled(b, 0.0, if on { mix(t.rail, Color32::WHITE, 0.07) } else { mix(t.rail, Color32::WHITE, h * 0.035) });
+            icon(ui.painter(), i, pos2(b.center().x, b.top() + 20.0), 22.0, ink);
+            text(ui.painter(), pos2(b.center().x, b.top() + 41.0), Align2::CENTER_CENTER, name, 11.0, W::M, ink, r.width() - 6.0);
             named(&q, name);
             q.clicked()
         };
-        for (name, i, p) in [("Shelf", Ic::All, Page::Shelf), ("Videos", Ic::Film, Page::Only(Pile::Video)), ("Photos", Ic::Photo, Page::Only(Pile::Photos)), ("Docs", Ic::Doc, Page::Only(Pile::Docs)), ("Music", Ic::Music, Page::Only(Pile::Music)), ("Trash", Ic::Trash, Page::Trash)] {
+        let mut y = b.bottom();
+        for (name, i, p) in [("Shelf", Ic::Chat, Page::Shelf), ("Videos", Ic::Film, Page::Only(Pile::Video)), ("Photos", Ic::Photo, Page::Only(Pile::Photos)), ("Docs", Ic::Doc, Page::Only(Pile::Docs)), ("Music", Ic::Music, Page::Only(Pile::Music)), ("Trash", Ic::Trash, Page::Trash)] {
             let on = if p == Page::Shelf { shelf } else { self.page == p };
             if at(ui, y, name, i, on) {
                 self.acts.push(Act::Page(p));
             }
-            y += 52.0;
+            y += 54.0;
         }
-        if at(ui, r.bottom() - 60.0, "Settings", Ic::Gear, self.page == Page::Prefs) {
+        if r.bottom() - 54.0 >= y && at(ui, r.bottom() - 54.0, "Settings", Ic::Gear, self.page == Page::Prefs) {
             self.acts.push(Act::Page(Page::Prefs));
+        }
+    }
+
+    /// The menu that slides in from the left.
+    fn drawer(&mut self, app: &mut App, ui: &mut Ui, full: Rect) {
+        let t = app.t;
+        let open = ui.ctx().animate_bool_with_time(EId::unique("drawer moves"), self.drawer, 0.14);
+        if open == 0.0 {
+            return;
+        }
+        egui::Area::new(EId::unique("drawer")).order(egui::Order::Foreground).fixed_pos(full.min).show(ui.ctx(), |ui| {
+            ui.set_clip_rect(full);
+            let behind = ui.interact(full, EId::unique("drawer behind"), Sense::click());
+            ui.painter().rect_filled(full, 0.0, Color32::from_black_alpha((95.0 * open) as u8));
+            const WIDE: f32 = 272.0;
+            let r = Rect::from_min_size(full.min - vec2(WIDE * (1.0 - open), 0.0), vec2(WIDE, full.height()));
+            ui.interact(r, EId::unique("drawer itself"), Sense::click());
+            ui.painter().rect_filled(r, 0.0, t.side);
+            super::logo(ui, Rect::from_min_size(r.min + vec2(20.0, 18.0), vec2(48.0, 48.0)));
+            let title = if app.set.channel_title.is_empty() { "Teleshelf" } else { &app.set.channel_title };
+            text(ui.painter(), r.min + vec2(20.0, 86.0), Align2::LEFT_CENTER, title, 14.0, W::M, t.ink, WIDE - 40.0);
+            if !app.set.bot.is_empty() {
+                text(ui.painter(), r.min + vec2(20.0, 105.0), Align2::LEFT_CENTER, &format!("@{}", app.set.bot), 12.5, W::N, t.sub, WIDE - 40.0);
+            }
+            let mut y = r.top() + 124.0;
+            ui.painter().hline(r.x_range(), y, Stroke::new(1.0, t.line));
+            y += 8.0;
+            let mut picked = false;
+            let tall = ((full.height() - 140.0) / 8.0).clamp(30.0, 40.0);
+            let mut go = |ui: &mut Ui, i: Ic, name: &str| {
+                let b = Rect::from_min_size(pos2(r.left(), y), vec2(WIDE, tall));
+                y += tall;
+                let q = ui.interact(b, EId::unique(("drawer", name)), Sense::click());
+                named(&q, name);
+                if q.hovered() || q.has_focus() {
+                    ui.painter().rect_filled(b, 0.0, mix(t.side, t.ink, 0.06));
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                icon(ui.painter(), i, pos2(b.left() + 32.0, b.center().y), 21.0, t.sub);
+                text(ui.painter(), pos2(b.left() + 62.0, b.center().y), Align2::LEFT_CENTER, name, 13.5, W::M, t.ink, WIDE - 74.0);
+                picked |= q.clicked();
+                q.clicked()
+            };
+            for (i, name, a) in [(Ic::Folder, "New folder", Act::NewFolder), (Ic::Clip, "Add files", Act::AddFiles), (Ic::Pack, "Add a folder", Act::AddFolder), (Ic::Up, "Transfers", Act::Page(Page::Transfers)), (Ic::Trash, "Trash", Act::Page(Page::Trash)), (Ic::Gear, "Settings", Act::Page(Page::Prefs))] {
+                if go(ui, i, name) {
+                    self.acts.push(a);
+                }
+            }
+            if go(ui, Ic::Book, "Guide") {
+                self.dialog = Some(Dialog::Guide { page: 1 });
+            }
+            // This one stays open, to see what it does.
+            let b = Rect::from_min_size(pos2(r.left(), y), vec2(WIDE, tall));
+            icon(ui.painter(), Ic::Moon, pos2(b.left() + 32.0, b.center().y), 21.0, t.sub);
+            text(ui.painter(), pos2(b.left() + 62.0, b.center().y), Align2::LEFT_CENTER, "Night mode", 13.5, W::M, t.ink, 150.0);
+            let q = ui.interact(b, EId::unique("night line"), Sense::click());
+            if q.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let mut dark = t.dark;
+            let turned = switch_at(ui, &t, pos2(b.right() - 20.0, b.center().y), "Night mode", &mut dark).changed();
+            if turned || q.clicked() {
+                app.set.light = t.dark;
+                app.t = if app.set.light { LIGHT } else { DARK };
+                style(ui.ctx(), &app.t);
+                app.save();
+            }
+            if r.bottom() - 52.0 > b.bottom() {
+                text(ui.painter(), pos2(r.left() + 20.0, r.bottom() - 34.0), Align2::LEFT_CENTER, "Teleshelf", 12.5, W::M, t.sub, 200.0);
+                text(ui.painter(), pos2(r.left() + 20.0, r.bottom() - 17.0), Align2::LEFT_CENTER, concat!("Version ", env!("CARGO_PKG_VERSION")), 12.0, W::N, t.sub, 200.0);
+            }
+            if picked || behind.clicked() || self.drawer && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.drawer = false;
+            }
+        });
+    }
+
+    fn search_field(&mut self, ui: &mut Ui, t: &Th, f: Rect, hint: &str) {
+        field(ui, t, f, EId::unique("search"), &mut self.search, Field { hint, round: 17.0, size: 13.0, left: 33.0, right: 34.0, quiet: true, ..Default::default() });
+        icon(ui.painter(), Ic::Search, pos2(f.left() + 18.0, f.center().y), 15.0, t.sub);
+        if !self.search.is_empty() && icon_button(ui, t, Rect::from_center_size(pos2(f.right() - 17.0, f.center().y), vec2(28.0, 28.0)), Ic::Close, "Clear the search", t.sub).clicked() {
+            self.search.clear();
         }
     }
 
@@ -708,13 +873,7 @@ impl Files {
         let t = app.t;
         // Search.
         let f = Rect::from_min_size(r.min + vec2(10.0, 10.0), vec2(r.width() - 20.0, 34.0));
-        let id = EId::unique("search");
-        let hint = if r.width() > 260.0 { "Search files and folders" } else { "Search" };
-        field(ui, &t, f, id, &mut self.search, Field { hint, round: 17.0, size: 13.0, left: 33.0, right: 34.0, quiet: true, ..Default::default() });
-        icon(ui.painter(), Ic::Search, pos2(f.left() + 18.0, f.center().y), 15.0, t.sub);
-        if !self.search.is_empty() && icon_button(ui, &t, Rect::from_center_size(pos2(f.right() - 17.0, f.center().y), vec2(28.0, 28.0)), Ic::Close, "Clear the search", t.sub).clicked() {
-            self.search.clear();
-        }
+        self.search_field(ui, &t, f, if r.width() > 260.0 { "Search files and folders" } else { "Search" });
 
         let foot = self.strip(app, e, ui, r);
         let list = Rect::from_min_max(pos2(r.left(), f.bottom() + 8.0), pos2(r.right(), foot));
@@ -726,9 +885,9 @@ impl Files {
         let n = all.len() + 1;
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(list));
         c.set_clip_rect(list.intersect(ui.clip_rect()));
-        egui::ScrollArea::vertical().id_salt("folders").auto_shrink(false).show_rows(&mut c, 56.0, n, |ui, range| {
+        egui::ScrollArea::vertical().id_salt("folders").auto_shrink(false).show_rows(&mut c, LINE, n, |ui, range| {
             for k in range {
-                let (rect, q) = ui.allocate_exact_size(vec2(r.width(), 56.0), Sense::click());
+                let (rect, q) = ui.allocate_exact_size(vec2(r.width(), LINE), Sense::click());
                 if k == 0 {
                     let s = sums.of.get(&Id::ROOT).cloned().unwrap_or_default();
                     self.chat_line(ui, &t, rect, &q, Id::ROOT, "Quick drop", (COLOURS[0], Ic::Drop), false, &s, 0, here && self.at.0 == Id::ROOT);
@@ -740,7 +899,7 @@ impl Files {
             }
         });
         if all.is_empty() {
-            let y = list.top() + 56.0 + 14.0;
+            let y = list.top() + LINE + 14.0;
             para(ui.painter(), pos2(list.left() + 20.0, y), "Folders show up here, the one you used last on top. Drop a folder on this window, or make one with New folder.", 13.0, W::N, t.sub, list.width() - 40.0);
         }
     }
@@ -758,26 +917,26 @@ impl Files {
         if target {
             p.rect_stroke(r.shrink(2.0), 8.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
         }
-        badge(p, pos2(r.left() + 33.0, r.center().y), 40.0, look.0, look.1);
-        let (x, right) = (r.left() + 63.0, r.right() - 12.0);
-        let (ink, dim) = if on { (if t.dark { Color32::WHITE } else { t.ink }, t.sel_ink) } else { (t.ink, t.sub) };
+        badge(p, pos2(r.left() + 33.0, r.center().y), 44.0, look.0, look.1);
+        let (x, right) = (r.left() + 65.0, r.right() - 12.0);
+        let (ink, dim) = if on { (Color32::WHITE, t.sel_ink) } else { (t.ink, t.sub) };
         let when = s.last.0.max(added);
         let mut edge = right;
         if when > 0 {
-            edge = text(p, pos2(right, r.top() + 18.5), Align2::RIGHT_CENTER, &show::brief(when, now()), 12.0, W::N, dim, 90.0).left() - 6.0;
+            edge = text(p, pos2(right, r.top() + 20.0), Align2::RIGHT_CENTER, &show::brief(when, now()), 12.0, W::N, dim, 90.0).left() - 6.0;
         }
         if pinned {
-            icon(p, Ic::Pin, pos2(edge - 5.0, r.top() + 18.5), 13.0, dim);
+            icon(p, Ic::Pin, pos2(edge - 5.0, r.top() + 20.0), 13.0, dim);
             edge -= 16.0;
         }
-        text(p, pos2(x, r.top() + 18.0), Align2::LEFT_CENTER, name, 14.0, W::M, ink, edge - x);
+        text(p, pos2(x, r.top() + 20.0), Align2::LEFT_CENTER, name, 13.5, W::M, ink, edge - x);
         let mut edge = right;
         let left = s.waiting + s.failed;
         if left > 0 {
             let label = if left > 999 { "999+".to_string() } else { left.to_string() };
             let g = line(p, &label, 11.0, W::M, Th::ON, 60.0);
-            let b = Rect::from_min_max(pos2(right - (g.size().x + 13.0).max(19.0), r.top() + 29.0), pos2(right, r.top() + 47.0));
-            p.rect_filled(b, 9.0, if s.failed > 0 { t.danger } else if on { t.sel_ink.gamma_multiply(0.35) } else { t.button });
+            let b = Rect::from_min_max(pos2(right - (g.size().x + 13.0).max(19.0), r.top() + 31.0), pos2(right, r.top() + 50.0));
+            p.rect_filled(b, 9.5, if s.failed > 0 { t.danger } else if on { t.sel_ink.gamma_multiply(0.35) } else { t.button });
             text(p, b.center(), Align2::CENTER_CENTER, &label, 11.0, W::M, if s.failed > 0 && t.dark { t.rail } else { Th::ON }, 60.0);
             edge = b.left() - 8.0;
         }
@@ -788,7 +947,7 @@ impl Files {
         } else {
             (s.last.1.clone(), dim)
         };
-        text(p, pos2(x, r.top() + 38.0), Align2::LEFT_CENTER, &line2, 13.0, W::N, c, edge - x);
+        text(p, pos2(x, r.top() + 40.5), Align2::LEFT_CENTER, &line2, 13.0, W::N, c, edge - x);
         named(q, name);
         if q.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -800,34 +959,7 @@ impl Files {
 
     fn folder_menu(&mut self, q: &Response, t: &Th, i: &Item, mounted: bool) {
         let mut a = None;
-        q.context_menu(|ui| {
-            if item(ui, t, Ic::Pin, if i.pinned { "Unpin" } else { "Pin to the top" }) {
-                a = Some(Act::Pin(i.id, !i.pinned));
-            }
-            if item(ui, t, Ic::Pen, "Rename") {
-                a = Some(Act::Rename(i.id));
-            }
-            if item(ui, t, Ic::Star, "Colour and picture") {
-                a = Some(Act::Look(i.id));
-            }
-            gap(ui, t);
-            if mounted && item(ui, t, Ic::Folder, "Show in file manager") {
-                a = Some(Act::Reveal(i.id));
-            }
-            if item(ui, t, Ic::Down, "Save a copy…") {
-                a = Some(Act::Copy(vec![i.id]));
-            }
-            if item(ui, t, Ic::Screen, "Keep on this PC") {
-                a = Some(Act::Keep(vec![i.id], true));
-            }
-            if item(ui, t, Ic::Cloud, "Free up space here") {
-                a = Some(Act::Free(vec![i.id]));
-            }
-            gap(ui, t);
-            if item_c(ui, t, Ic::Trash, "Delete", t.danger) {
-                a = Some(Act::Trash(vec![i.id]));
-            }
-        });
+        q.context_menu(|ui| a = folder_items(ui, t, i, mounted));
         self.acts.extend(a);
     }
 
@@ -849,27 +981,25 @@ impl Files {
             let r = e.restore_state().unwrap_or_default();
             (if r.of > 0 { "Looking through the channel…".into() } else { "Connecting…".into() }, String::new(), (r.of > 0).then(|| r.looked as f32 / r.of as f32), false)
         } else if left > 0 {
-            let (done, all) = self.transfers.iter().filter(|x| !matches!(x.state, Going2::Failed(_))).fold((0u64, 0u64), |a, x| (a.0 + x.done, a.1 + x.size));
+            // With those that are done already.
+            let (n, whole) = e.batch();
+            let (done, all) = self.transfers.iter().filter(|x| !matches!(x.state, Going2::Failed(_))).fold((whole, whole), |a, x| (a.0 + x.done, a.1 + x.size));
+            let of = if n as usize + left == 1 { " 1 file".to_string() } else { format!(", {} of {}", show::number(n as usize), show::number(n as usize + left)) };
             let share = Some(if all > 0 { done as f32 / all as f32 } else { 0.0 });
             if app.set.paused {
-                (format!("Paused, {} waiting", left), String::new(), share, false)
+                (if of.starts_with(',') { format!("Paused{of}") } else { "Paused".into() }, String::new(), share, false)
             } else {
                 let ups = active.iter().filter(|x| x.kind == Way::Up).count();
                 let downs = active.len() - ups;
-                let mut w = vec![];
-                if ups > 0 {
-                    w.push(format!("Uploading {ups}"));
-                }
-                if downs > 0 {
-                    w.push(format!("{} {downs}", if ups > 0 { "saving" } else { "Saving" }));
-                }
-                let rest = left - active.len();
-                if rest > 0 {
-                    w.push(format!("{} {rest}", if w.is_empty() { "Waiting" } else { "waiting" }));
-                }
-                let speed = e.up.speed() + e.down.speed();
+                let verb = match (ups > 0, downs > 0) {
+                    (true, false) => "Uploading",
+                    (false, true) => "Saving",
+                    (true, true) => "Uploading and saving",
+                    _ => "Waiting",
+                };
+                let speed = self.pace.map_or(0, |p| show::about(p.1));
                 let tail = if waited > 3 { format!("Telegram asks to wait {waited} s") } else if speed > 1000 { format!("{}/s", show::size(speed)) } else { String::new() };
-                (w.join(", "), tail, share, false)
+                (format!("{verb}{of}"), tail, share, false)
             }
         } else if failed > 0 {
             (format!("{} couldn't go up", show::count(failed, "file", "files")), String::new(), None, true)
@@ -908,13 +1038,15 @@ impl Files {
             // No pictures in here: show what there is.
             Page::Shelf if app.set.view == View::Wall && !self.rows.iter().any(|r| r.is_media()) => View::List,
             Page::Shelf => app.set.view,
+            // Cards, that is.
+            Page::Recent => View::Chat,
             _ => View::List,
         }
     }
 
     fn main(&mut self, app: &mut App, e: &Arc<Engine>, ui: &mut Ui, r: Rect) {
         let t = app.t;
-        let head = Rect::from_min_size(r.min, vec2(r.width(), 54.0));
+        let head = Rect::from_min_size(r.min, vec2(r.width(), HEAD));
         ui.painter().rect_filled(head, 0.0, if t.dark { t.side } else { t.bg });
         ui.painter().hline(r.x_range(), head.bottom(), Stroke::new(1.0, if t.dark { t.rail } else { t.line }));
         if self.sel.is_empty() || self.page == Page::Transfers { self.header(app, e, ui, head) } else { self.chosen_header(app, e, ui, head) }
@@ -923,13 +1055,13 @@ impl Files {
             return self.transfers(app, e, ui, body);
         }
         let shelf = self.page == Page::Shelf && self.search.trim().is_empty();
-        if shelf {
+        if shelf && !self.cloud {
             let foot = Rect::from_min_max(pos2(r.left(), r.bottom() - 48.0), r.max);
             body.max.y = foot.top();
             self.footer(app, e, ui, foot);
         }
         let view = self.view(app);
-        if shelf && view != View::List {
+        if shelf && view != View::List && !(self.cloud && view == View::Chat) {
             body.min.y += self.chips(e, ui, body, &t);
         }
         // Somewhere empty: let go of what's chosen.
@@ -954,12 +1086,14 @@ impl Files {
         }
         let nothing = match view {
             View::List => self.rows.is_empty(),
+            View::Chat if self.cloud => self.rows.is_empty(),
             _ => !self.rows.iter().any(|r| !r.dir),
         };
         if nothing {
             return self.nothing(e, ui, body, &t);
         }
         match view {
+            View::Chat if self.cloud => self.cards(app, e, ui, body),
             View::Chat => self.chat(app, e, ui, body),
             View::List => self.list(app, e, ui, body),
             View::Wall => self.wall(app, e, ui, body),
@@ -1041,6 +1175,24 @@ impl Files {
         };
         let searching = !self.search.trim().is_empty();
         let shelf = self.page == Page::Shelf && !searching;
+        if shelf {
+            let q = icon_button(ui, &t, place(34.0), Ic::Dots, "More", t.sub);
+            let here = e.look(|ix| ix.get(self.at.0).cloned());
+            let mounted = app.shelf.as_ref().is_some_and(|s| s.mount.is_some());
+            let mut a = None;
+            egui::Popup::menu(&q).show(|ui| {
+                for (i, name, x) in [(Ic::Folder, "New folder", Act::NewFolder), (Ic::Clip, "Add files…", Act::AddFiles), (Ic::Pack, "Add a folder…", Act::AddFolder)] {
+                    if item(ui, &t, i, name) {
+                        a = Some(x);
+                    }
+                }
+                if let Some(i) = &here {
+                    gap(ui, &t);
+                    a = folder_items(ui, &t, i, mounted).or(a.take());
+                }
+            });
+            self.acts.extend(a);
+        }
         if r.width() > 380.0 && self.page != Page::Transfers && ui.ctx().content_rect().width() >= 1000.0 && !searching {
             let b = place(36.0);
             if icon_button(ui, &t, b, Ic::Info, if app.set.about { "Hide details" } else { "Show details" }, if app.set.about { t.link } else { t.sub }).clicked() {
@@ -1048,7 +1200,8 @@ impl Files {
             }
         }
         if shelf {
-            for (v, i, tip) in [(View::Wall, Ic::Wall, "Pictures"), (View::List, Ic::List, "Compact list"), (View::Chat, Ic::Chat, "As a chat")] {
+            let cards = if self.cloud { (View::Chat, Ic::Wall, "Cards") } else { (View::Chat, Ic::Chat, "As a chat") };
+            for (v, i, tip) in [(View::Wall, if self.cloud { Ic::Photo } else { Ic::Wall }, "Pictures"), (View::List, Ic::List, "Compact list"), cards] {
                 let b = place(36.0);
                 let on = app.set.view == v;
                 if on {
@@ -1120,8 +1273,9 @@ impl Files {
         } else {
             let name = match self.page {
                 _ if searching => format!("Search for “{}”", self.search.trim()),
-                Page::Shelf => chain.first().map_or("Quick drop".into(), |c| c.1.clone()),
+                Page::Shelf => chain.first().map_or(self.top_name().into(), |c| c.1.clone()),
                 Page::Only(p) => p.name().into(),
+                Page::Recent => "Recent".into(),
                 Page::Trash => "Trash".into(),
                 Page::Transfers => "Transfers".into(),
                 Page::Prefs => String::new(),
@@ -1130,7 +1284,7 @@ impl Files {
         }
         let sub = match self.page {
             Page::Shelf if shelf => {
-                let s = self.sums.lock().of.get(&self.at.0).cloned().unwrap_or_default();
+                let s = if self.cloud && self.at.0 == Id::ROOT { self.total() } else { self.sums.lock().of.get(&self.at.0).cloned().unwrap_or_default() };
                 if s.files == 0 { "No files".into() } else { format!("{}, {}", show::count(s.files, "file", "files"), show::size(s.size)) }
             }
             Page::Trash if !searching => match app.set.limits.trash_days {
@@ -1139,7 +1293,7 @@ impl Files {
             },
             Page::Transfers => {
                 let left: u64 = self.transfers.iter().filter(|x| !matches!(x.state, Going2::Failed(_))).map(|x| x.size.saturating_sub(x.done)).sum();
-                let speed = e.up.speed() + e.down.speed();
+                let speed = self.pace.map_or(0, |p| show::about(p.1));
                 match (left, speed) {
                     (0, _) => "Nothing left to do".into(),
                     (l, s) if s > 10_000 && !app.set.paused => format!("{} left, {}", show::size(l), show::wait(l / s)),
@@ -1200,7 +1354,7 @@ impl Files {
         ui.painter().rect_filled(r, 0.0, if t.dark { t.side } else { t.bg });
         ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, if t.dark { t.rail } else { t.line }));
         let b = Rect::from_min_size(pos2(r.left() + 6.0, r.center().y - 18.0), vec2(38.0, 36.0));
-        let q = icon_button(ui, &t, b, Ic::Clip, "Add files", t.link);
+        let q = icon_button(ui, &t, b, Ic::Clip, "Add files", t.sub);
         let mut a = None;
         egui::Popup::menu(&q).show(|ui| {
             if item(ui, &t, Ic::Doc, "Files…") {
@@ -1210,9 +1364,9 @@ impl Files {
                 a = Some(Act::AddFolder);
             }
         });
-        let w = wide(ui, "New folder") + 4.0;
-        let n = Rect::from_min_size(pos2(r.right() - w - 10.0, r.center().y - 16.0), vec2(w, 32.0));
-        if button_at(ui, &t, n, "New folder", Kind::Main, true).clicked() {
+        let w = wide(ui, "New folder");
+        let n = Rect::from_min_size(pos2(r.right() - w - 6.0, r.center().y - 16.0), vec2(w, 32.0));
+        if button_at(ui, &t, n, "New folder", Kind::Link, true).clicked() {
             a = Some(Act::NewFolder);
         }
         self.acts.extend(a);
@@ -1263,11 +1417,11 @@ impl Files {
                     self.drop_on = Some(d.id);
                 }
                 let p = ui.painter();
-                p.rect_filled(b, 9.0, if on { t.mark } else { mix(if t.dark { t.bubble } else { t.soft }, t.ink, h * 0.06) });
+                p.rect_filled(b, 15.0, if on { t.pick() } else { mix(t.soft, t.ink, h * 0.06) });
                 if target {
-                    p.rect_stroke(b, 9.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
+                    p.rect_stroke(b, 15.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
                 }
-                badge(p, pos2(b.left() + 16.0, b.center().y), 20.0, d.look.0, d.look.1);
+                badge(p, pos2(b.left() + 16.0, b.center().y), 22.0, d.look.0, d.look.1);
                 let n = text(p, pos2(b.left() + 32.0, b.center().y), Align2::LEFT_CENTER, &d.name, 13.0, W::M, t.ink, 170.0);
                 if d.parts > 0 {
                     text(p, pos2(n.right() + 6.0, b.center().y + 0.5), Align2::LEFT_CENTER, &d.parts.to_string(), 12.0, W::N, t.sub, 60.0);
@@ -1293,6 +1447,10 @@ impl Files {
         self.cells.clear();
         let mut y = 12.0;
         let mut push = |cells: &mut Vec<Cell>, h: f32, gap: f32, what: What| {
+            // A new day begins with some room.
+            if matches!(what, What::Day(_)) && !cells.is_empty() {
+                y += 6.0;
+            }
             cells.push(Cell { y, h, what });
             y += h + gap;
         };
@@ -1305,11 +1463,11 @@ impl Files {
             let d = show::local(r.added).date();
             if last != Some(d) {
                 last = Some(d);
-                push(&mut self.cells, 22.0, 8.0, What::Day(show::day(r.added, n)));
+                push(&mut self.cells, 24.0, 8.0, What::Day(show::day(r.added, n)));
             }
             let pic = |r: &Row| r.is_media() && r.facts.width > 0;
             if !pic(r) {
-                push(&mut self.cells, 58.0, 6.0, What::File(files[k]));
+                push(&mut self.cells, 58.0, 4.0, What::File(files[k]));
                 k += 1;
                 continue;
             }
@@ -1325,11 +1483,11 @@ impl Files {
             if end - k == 1 {
                 let a = r.facts.width as f32 / r.facts.height.max(1) as f32;
                 let size = if a >= 1.0 { vec2(most, (most / a).clamp(120.0, 260.0)) } else { vec2((280.0 * a).clamp(190.0, 260.0), 280.0) };
-                push(&mut self.cells, size.y + 47.0, 6.0, What::One(files[k], size));
+                push(&mut self.cells, size.y, 4.0, What::One(files[k], size));
             } else {
                 let l = album_lines(end - k);
                 let tile = ((most - 3.0 * (l[0] - 1) as f32) / l[0] as f32 * if l[0] == 2 { 0.72 } else { 0.86 }).round();
-                push(&mut self.cells, l.len() as f32 * (tile + 3.0) - 3.0 + 28.0, 6.0, What::Album(files[k..end].to_vec()));
+                push(&mut self.cells, l.len() as f32 * (tile + 3.0) - 3.0, 4.0, What::Album(files[k..end].to_vec()));
             }
             k = end;
         }
@@ -1351,7 +1509,11 @@ impl Files {
         c.set_clip_rect(r.intersect(ui.clip_rect()));
         let cells = std::mem::take(&mut self.cells);
         let rows = std::mem::take(&mut self.rows);
-        egui::ScrollArea::vertical().id_salt(("chat", self.at.0)).auto_shrink(false).stick_to_bottom(true).show_viewport(&mut c, |ui, vp| {
+        let mut area = egui::ScrollArea::vertical().id_salt(("chat", self.at.0)).auto_shrink(false).stick_to_bottom(true);
+        if std::mem::take(&mut self.to_newest) {
+            area = area.vertical_scroll_offset(total + push - r.height());
+        }
+        let out = area.show_viewport(&mut c, |ui, vp| {
             ui.set_height(total + push);
             let o = ui.min_rect().min + vec2(pad, push);
             if let Some(id) = self.scroll_to.take()
@@ -1360,25 +1522,48 @@ impl Files {
                 ui.scroll_to_rect(Rect::from_min_size(o + vec2(0.0, c.y), vec2(10.0, c.h)), None);
             }
             let first = cells.partition_point(|c| c.y + c.h + push < vp.top());
-            let seen: Vec<&Cell> = cells[first..].iter().take_while(|c| c.y + push < vp.bottom()).collect();
-            let ids: Vec<Id> = seen.iter().flat_map(|c| c.what.ids(&rows)).collect();
+            let seen: Vec<usize> = (first..cells.len()).take_while(|n| cells[*n].y + push < vp.bottom()).collect();
+            let ids: Vec<Id> = seen.iter().flat_map(|n| cells[*n].what.ids(&rows)).collect();
             let marks: HashMap<Id, Marks> = ids.iter().copied().zip(e.marks(&ids)).collect();
-            for c in seen {
-                let at = o + vec2(0.0, c.y);
+            let right = r.right() - pad;
+            for n in seen {
+                let c = &cells[n];
+                let y = o.y + c.y;
+                let at = |w: f32| Rect::from_min_max(pos2(right - w, y), pos2(right, y + c.h));
+                let last = matches!(cells.get(n + 1), None | Some(Cell { what: What::Day(_), .. }));
                 match &c.what {
                     What::Day(s) => {
-                        let g = line(ui.painter(), s, 12.0, W::M, t.ink, 300.0);
-                        let b = Rect::from_center_size(pos2(r.center().x, at.y + 11.0), vec2(g.size().x + 22.0, 22.0));
-                        ui.painter().rect_filled(b, 11.0, if t.dark { mix(t.chat, t.ink, 0.07) } else { mix(t.chat, t.ink, 0.10) });
-                        text(ui.painter(), b.center(), Align2::CENTER_CENTER, s, 12.0, W::M, if t.dark { t.sub } else { t.ink }, 300.0);
+                        let g = line(ui.painter(), s, 12.5, W::M, t.ink, 300.0);
+                        let b = Rect::from_center_size(pos2(r.center().x, y + 12.0), vec2(g.size().x + 20.0, 24.0));
+                        ui.painter().rect_filled(b, 12.0, if t.dark { t.sel.gamma_multiply(0.55) } else { Color32::from_rgba_unmultiplied(0x4a, 0x78, 0x8c, 130) });
+                        text(ui.painter(), b.center(), Align2::CENTER_CENTER, s, 12.5, W::M, Color32::WHITE, 300.0);
                     }
-                    What::File(i) => self.file_bubble(ui, &t, Rect::from_min_size(at, vec2(w, c.h)), &rows[*i], marks[&rows[*i].id]),
-                    What::One(i, size) => self.media_bubble(app, e, ui, &t, Rect::from_min_size(at, vec2(size.x, c.h)), &rows[*i], marks[&rows[*i].id]),
-                    What::Album(l) => self.album(app, e, ui, &t, Rect::from_min_size(at, vec2(MEDIA.min(w), c.h)), l, &rows, &marks),
+                    What::File(i) => self.file_bubble(ui, &t, at(w), &rows[*i], marks[&rows[*i].id], last),
+                    What::One(i, size) => self.media_bubble(app, e, ui, &t, at(size.x), &rows[*i], marks[&rows[*i].id]),
+                    What::Album(l) => self.album(app, e, ui, &t, at(MEDIA.min(w)), l, &rows, &marks),
                     _ => {}
                 }
             }
         });
+        // The way back down to the newest.
+        let end = total + push - r.height();
+        let far = ui.ctx().animate_bool_with_time(EId::unique("far up"), out.state.clamped_offset().y < end - 160.0, 0.15);
+        if far > 0.0 {
+            let at = pos2(r.right() - 34.0, r.bottom() - 34.0 + 60.0 * (1.0 - far));
+            let p = ui.painter().with_clip_rect(r);
+            let q = ui.interact(Rect::from_center_size(at, vec2(42.0, 42.0)), EId::unique("to the newest"), Sense::click());
+            named(&q, "To the newest");
+            p.circle_filled(at + vec2(0.0, 1.0), 21.5, Color32::from_black_alpha(40));
+            p.circle_filled(at, 21.0, if q.hovered() { mix(t.soft, t.ink, 0.08) } else if t.dark { t.soft } else { t.bg });
+            icon(&p, Ic::Chevron, at + vec2(0.0, 0.5), 20.0, t.sub);
+            if q.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if q.clicked() {
+                self.to_newest = true;
+                ui.ctx().request_repaint();
+            }
+        }
         self.cells = cells;
         self.rows = rows;
     }
@@ -1516,20 +1701,26 @@ impl Files {
         if on { t.mark } else { mix(t.bubble, t.ink, h * 0.035) }
     }
 
-    fn file_bubble(&mut self, ui: &mut Ui, t: &Th, r: Rect, row: &Row, m: Marks) {
+    fn file_bubble(&mut self, ui: &mut Ui, t: &Th, most: Rect, row: &Row, m: Marks, tail: bool) {
+        let t = &t.on_bubble();
+        let (s, how) = self.told(row, m);
+        let when = show::local(row.added).clock();
+        // As wide as what's in it.
+        let p = ui.painter();
+        let wide = |s: &str, size: f32, w: W| line(p, s, size, w, t.ink, most.width()).size().x;
+        let under = wide(&s, 12.5, W::N) + wide(&when, 12.0, W::N) + 28.0 + 14.0 + if m.up && (m.keep || m.here) { 18.0 } else { 0.0 };
+        let need = 63.0 + wide(&row.name, 13.5, W::M).max(under) + 13.0;
+        let r = Rect::from_min_max(pos2(most.right() - need.clamp(220.0_f32.min(most.width()), most.width()), most.top()), most.max);
         let q = ui.interact(r, EId::unique(("row", row.id)), Sense::click_and_drag());
         let on = self.sel.contains(&row.id);
         let fill = self.bubble_fill(ui, t, &q, on);
-        let p = ui.painter();
-        p.rect_filled(r, CornerRadius { nw: 14, ne: 14, se: 14, sw: 4 }, fill);
-        let c = pos2(r.left() + 32.0, r.center().y);
-        self.file_disc(ui, t, c, 42.0, row, on);
+        bubble(ui.painter(), r, fill, tail);
+        self.file_disc(ui, t, pos2(r.left() + 32.0, r.center().y), 42.0, row, on);
         let p = ui.painter();
         let x = r.left() + 63.0;
-        let edge = self.stamp(p, pos2(r.right() - 12.0, r.bottom() - 15.0), t, &show::local(row.added).clock(), m);
+        let edge = self.stamp(p, pos2(r.right() - 11.0, r.bottom() - 14.0), t, &when, m);
         text(p, pos2(x, r.top() + 20.0), Align2::LEFT_CENTER, &row.name, 13.5, W::M, t.ink, r.right() - 12.0 - x);
-        let (s, how) = self.told(row, m);
-        text(p, pos2(x, r.top() + 39.0), Align2::LEFT_CENTER, &s, 12.0, W::N, [t.sub, t.link, t.warn][how as usize], edge - x - 4.0);
+        text(p, pos2(x, r.top() + 39.0), Align2::LEFT_CENTER, &s, 12.5, W::N, [t.sub, t.link, t.warn][how as usize], edge - x - 4.0);
         self.row_events(ui, &q, t, row, m);
         if how == 2 {
             q.on_hover_text(s);
@@ -1595,38 +1786,57 @@ impl Files {
         }
     }
 
+    /// The time on a picture, and whether it's safe.
+    fn pill(&self, p: &Painter, r: Rect, when: &str, m: Marks) {
+        let mark = m.up && (m.keep || m.here);
+        let g = line(p, when, 11.5, W::N, Color32::WHITE, 90.0).size().x;
+        let b = Rect::from_min_max(r.max - vec2(g + 32.0 + if mark { 17.0 } else { 0.0 }, 25.0), r.max - vec2(6.0, 6.0));
+        p.rect_filled(b, 9.5, Color32::from_black_alpha(120));
+        ticks(p, pos2(b.right() - 5.0, b.center().y), m.up, if m.failed { DARK.warn } else { Color32::WHITE });
+        let x = text(p, pos2(b.right() - 24.0, b.center().y), Align2::RIGHT_CENTER, when, 11.5, W::N, Color32::WHITE, 90.0).left();
+        if mark {
+            icon(p, Ic::Screen, pos2(x - 9.0, b.center().y), 12.0, if m.keep { DARK.link } else { Color32::WHITE });
+        }
+    }
+
+    /// Why a picture isn't in the channel, along its bottom.
+    fn trouble(&self, p: &Painter, r: Rect, s: &str) {
+        let b = Rect::from_min_max(pos2(r.left() + 6.0, r.bottom() - 50.0), pos2(r.right() - 6.0, r.bottom() - 29.0));
+        p.rect_filled(b, 9.5, Color32::from_black_alpha(170));
+        text(p, b.center(), Align2::CENTER_CENTER, s, 11.5, W::M, DARK.warn, b.width() - 14.0);
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn media_bubble(&mut self, app: &App, e: &Arc<Engine>, ui: &mut Ui, t: &Th, r: Rect, row: &Row, m: Marks) {
         let q = ui.interact(r, EId::unique(("row", row.id)), Sense::click_and_drag());
-        let on = self.sel.contains(&row.id);
-        let fill = self.bubble_fill(ui, t, &q, on);
-        ui.painter().rect_filled(r, CornerRadius { nw: 14, ne: 14, se: 14, sw: 4 }, fill);
-        let pic = Rect::from_min_max(r.min, pos2(r.right(), r.bottom() - 47.0));
-        self.tile(app, e, ui, t, pic, row, CornerRadius { nw: 14, ne: 14, se: 0, sw: 0 }, true);
-        let p = ui.painter();
-        if on {
-            chosen(p, pic, t);
+        self.tile(app, e, ui, t, r, row, 12.0.into(), true);
+        if self.sel.contains(&row.id) {
+            chosen(ui.painter(), r, t);
+        } else if q.hovered() {
+            ui.painter().rect_filled(r, 12.0, Color32::from_white_alpha(10));
         }
-        let x = r.left() + 12.0;
-        let edge = self.stamp(p, pos2(r.right() - 11.0, r.bottom() - 14.0), t, &show::local(row.added).clock(), m);
-        text(p, pos2(x, pic.bottom() + 15.0), Align2::LEFT_CENTER, &row.name, 13.0, W::M, t.ink, r.width() - 24.0);
+        self.pill(ui.painter(), r, &show::local(row.added).clock(), m);
         let (s, how) = self.told(&Row { facts: Facts::default(), ..row.clone() }, m);
-        text(p, pos2(x, r.bottom() - 14.5), Align2::LEFT_CENTER, &s, 12.0, W::N, [t.sub, t.link, t.warn][how as usize], edge - x - 4.0);
+        if how == 2 {
+            self.trouble(ui.painter(), r, &s);
+        }
         self.row_events(ui, &q, t, row, m);
+        q.on_hover_text(format!("{}\n{s}", row.name));
     }
 
     #[allow(clippy::too_many_arguments)]
     fn album(&mut self, app: &App, e: &Arc<Engine>, ui: &mut Ui, t: &Th, r: Rect, l: &[usize], rows: &[Row], marks: &HashMap<Id, Marks>) {
-        ui.painter().rect_filled(r, CornerRadius { nw: 14, ne: 14, se: 14, sw: 4 }, t.bubble);
         let lines = album_lines(l.len());
-        let h = (r.height() - 28.0 + 3.0) / lines.len() as f32;
+        let h = (r.height() + 3.0) / lines.len() as f32;
         let places: Vec<(usize, usize, usize)> = lines.iter().enumerate().flat_map(|(y, k)| (0..*k).map(move |x| (y, x, *k))).collect();
         for (n, i) in l.iter().enumerate() {
             let row = &rows[*i];
             let (y, x, k) = places[n];
             let w = (r.width() + 3.0) / k as f32;
             let b = Rect::from_min_size(r.min + vec2(x as f32 * w, y as f32 * h), vec2(w - 3.0, h - 3.0));
-            let round = CornerRadius { nw: if n == 0 { 14 } else { 0 }, ne: if y == 0 && x + 1 == k { 14 } else { 0 }, ..Default::default() };
+            let (first, last) = (y == 0, y + 1 == lines.len());
+            let at = |a: bool, b: bool| if a && b { 12 } else { 0 };
+            let round = CornerRadius { nw: at(first, x == 0), ne: at(first, x + 1 == k), sw: at(last, x == 0), se: at(last, x + 1 == k) };
             let q = ui.interact(b, EId::unique(("row", row.id)), Sense::click_and_drag());
             self.tile(app, e, ui, t, b, row, round, false);
             if self.sel.contains(&row.id) {
@@ -1634,20 +1844,17 @@ impl Files {
             } else if q.hovered() {
                 ui.painter().rect_filled(b, round, Color32::from_white_alpha(14));
             }
-            self.row_events(ui, &q, t, row, marks[&row.id]);
-            q.on_hover_text(&row.name);
+            let m = marks[&row.id];
+            self.row_events(ui, &q, t, row, m);
+            let (s, how) = self.told(row, m);
+            if how == 2 {
+                icon(ui.painter(), Ic::Warn, b.center(), 26.0, DARK.warn);
+            }
+            q.on_hover_text(format!("{}\n{s}", row.name));
         }
         let all: Vec<Marks> = l.iter().map(|i| marks[&rows[*i].id]).collect();
         let m = Marks { up: all.iter().all(|m| m.up), here: all.iter().all(|m| m.here), keep: all.iter().all(|m| m.keep), failed: all.iter().any(|m| m.failed), paused: false };
-        let films = l.iter().filter(|i| rows[**i].kind == Sort::Video).count();
-        let what = match films {
-            0 => show::count(l.len(), "photo", "photos"),
-            n if n == l.len() => show::count(n, "video", "videos"),
-            n => format!("{}, {}", show::count(l.len() - n, "photo", "photos"), show::count(n, "video", "videos")),
-        };
-        let size: u64 = l.iter().map(|i| rows[*i].size).sum();
-        let edge = self.stamp(ui.painter(), pos2(r.right() - 11.0, r.bottom() - 14.0), t, &show::local(rows[l[l.len() - 1]].added).clock(), m);
-        text(ui.painter(), pos2(r.left() + 12.0, r.bottom() - 14.0), Align2::LEFT_CENTER, &format!("{what}, {}", show::size(size)), 12.0, W::N, t.sub, edge - r.left() - 16.0);
+        self.pill(ui.painter(), r, &show::local(rows[l[l.len() - 1]].added).clock(), m);
     }
 
     // ---- list ----
@@ -1657,13 +1864,18 @@ impl Files {
         ui.painter().rect_filled(r, 0.0, t.bg);
         let trash = self.page == Page::Trash;
         let wide = r.width() > 560.0;
+        // A narrow one leaves the room to the names.
+        let dates = r.width() > 420.0;
         // Where the columns end.
         let where_w = if wide { 150.0 } else { 34.0 };
-        let (x_where, x_date) = (r.right() - 12.0 - where_w, r.right() - 12.0 - where_w - 100.0);
+        let (x_where, x_date) = (r.right() - 12.0 - where_w, r.right() - 12.0 - where_w - if dates { 100.0 } else { 0.0 });
         let x_size = x_date - 16.0;
         let head = Rect::from_min_size(r.min, vec2(r.width(), 28.0));
         ui.painter().hline(r.x_range(), head.bottom(), Stroke::new(1.0, t.line));
         for (c, name, b, al) in [(Col::Name, "Name", Rect::from_x_y_ranges(r.left() + 14.0..=x_size - 90.0, head.y_range()), Align2::LEFT_CENTER), (Col::Size, "Size", Rect::from_x_y_ranges(x_size - 80.0..=x_size, head.y_range()), Align2::RIGHT_CENTER), (Col::Added, if trash { "Deleted" } else { "Added" }, Rect::from_x_y_ranges(x_date..=x_where - 6.0, head.y_range()), Align2::LEFT_CENTER)] {
+            if c == Col::Added && !dates {
+                continue;
+            }
             let q = ui.interact(b, EId::unique(("col", name)), Sense::click());
             let on = self.sort.filter(|s| s.0 == c);
             let ink = if on.is_some() || q.hovered() { t.ink } else { t.sub };
@@ -1702,7 +1914,7 @@ impl Files {
                 let on = self.sel.contains(&row.id);
                 let glow = ui.ctx().animate_bool_with_time(q.id, q.hovered() || q.has_focus(), 0.08);
                 let p = ui.painter();
-                p.rect_filled(b, 0.0, if on { t.mark } else { mix(t.bg, t.ink, glow * 0.04) });
+                p.rect_filled(b, 0.0, if on { t.pick() } else { mix(t.bg, t.ink, glow * 0.04) });
                 p.hline(b.x_range(), b.bottom() - 0.5, Stroke::new(1.0, mix(t.bg, t.line, 0.55)));
                 if row.dir && self.dragging.as_ref().is_some_and(|l| !l.contains(&row.id)) && ui.rect_contains_pointer(b) {
                     self.drop_on = Some(row.id);
@@ -1714,7 +1926,7 @@ impl Files {
                 let max = x_size - 84.0 - x;
                 let mid = b.center().y;
                 if h > 40.0 {
-                    let place = if row.place.is_empty() { "Quick drop" } else { &row.place };
+                    let place = if row.place.is_empty() { self.top_name() } else { &row.place };
                     text(p, pos2(x, mid - 8.0), Align2::LEFT_CENTER, &row.name, 13.0, W::M, t.ink, max);
                     text(p, pos2(x, mid + 9.0), Align2::LEFT_CENTER, place, 11.5, W::N, t.sub, max);
                 } else {
@@ -1725,7 +1937,9 @@ impl Files {
                     }
                 }
                 text(p, pos2(x_size, mid), Align2::RIGHT_CENTER, &if row.dir && row.parts == 0 { String::new() } else { show::size(row.size) }, 13.0, W::N, t.ink, 84.0);
-                text(p, pos2(x_date, mid), Align2::LEFT_CENTER, &show::brief(if trash { row.trashed } else { row.added }, n), 13.0, W::N, t.sub, 94.0);
+                if dates {
+                    text(p, pos2(x_date, mid), Align2::LEFT_CENTER, &show::brief(if trash { row.trashed } else { row.added }, n), 13.0, W::N, t.sub, 94.0);
+                }
                 let moving = self.moving.get(&row.id);
                 if row.dir {
                 } else if let (Some(x), true) = (moving.filter(|x| x.state == Going2::Now), wide) {
@@ -1966,9 +2180,15 @@ impl Files {
     fn about(&mut self, app: &mut App, e: &Arc<Engine>, ui: &mut Ui, r: Rect) {
         let t = app.t;
         ui.painter().rect_filled(r, 0.0, if t.dark { t.side } else { t.bg });
-        let r = r.shrink2(vec2(14.0, 0.0));
-        let mut y = r.top() + 18.0;
+        let head = Rect::from_min_size(r.min, vec2(r.width(), HEAD));
+        ui.painter().hline(r.x_range(), head.bottom(), Stroke::new(1.0, if t.dark { t.rail } else { t.line }));
         let ids = self.chosen();
+        text(ui.painter(), pos2(r.left() + 16.0, head.center().y), Align2::LEFT_CENTER, if ids.len() == 1 { "File info" } else { "Info" }, 14.0, W::M, t.ink, 160.0);
+        if icon_button(ui, &t, Rect::from_center_size(pos2(r.right() - 24.0, head.center().y), vec2(34.0, 34.0)), Ic::Close, "Hide details", t.sub).clicked() {
+            app.set.about = false;
+        }
+        let r = r.shrink2(vec2(14.0, 0.0));
+        let mut y = head.bottom() + 16.0;
         if let [one] = ids[..]
             && let Some(row) = self.rows.iter().find(|x| x.id == one).cloned()
             && !row.dir
@@ -2013,7 +2233,7 @@ impl Files {
         let (name, look, folder) = match self.page {
             Page::Shelf => match e.look(|ix| ix.get(self.at.0).cloned()) {
                 Some(i) => (i.name.clone(), show::folder(&i), Some(i.id)),
-                None => ("Quick drop".into(), (COLOURS[0], Ic::Drop), Some(Id::ROOT)),
+                None => (self.top_name().into(), (COLOURS[0], if self.cloud { Ic::Home } else { Ic::Drop }), Some(Id::ROOT)),
             },
             Page::Only(p) => (
                 p.name().to_string(),
@@ -2025,12 +2245,14 @@ impl Files {
                 },
                 None,
             ),
+            Page::Recent => ("Recent".into(), (COLOURS[5], Ic::Clock), None),
             _ => ("Trash".into(), (COLOURS[7], Ic::Trash), None),
         };
         badge(ui.painter(), pos2(r.center().x, y + 34.0), 68.0, look.0, look.1);
         y += 82.0;
         text(ui.painter(), pos2(r.center().x, y + 6.0), Align2::CENTER_CENTER, &name, 16.0, W::M, t.ink, r.width());
         let s = match folder {
+            Some(Id::ROOT) if self.cloud => self.total(),
             Some(f) => self.sums.lock().of.get(&f).cloned().unwrap_or_default(),
             None => Sum { files: self.rows.len(), size: self.rows.iter().map(|r| r.size).sum(), ..Default::default() },
         };
@@ -2054,7 +2276,7 @@ impl Files {
         };
         let changes = self.key.changes;
         if self.facts.as_ref().is_none_or(|(c, f, _)| *f != folder || (*c != changes && self.built.is_some_and(|b| b.elapsed().as_millis() < 20))) {
-            self.facts = Some((changes, folder, folder_facts(e, folder)));
+            self.facts = Some((changes, folder, folder_facts(e, folder, self.cloud)));
         }
         let f = self.facts.as_ref().expect("just made").2.clone();
         if !f.stills.is_empty() {
@@ -2148,7 +2370,7 @@ impl Files {
         let c: Vec<egui::Pos2> = vec![b.left_top(), b.right_top(), b.right_bottom(), b.left_bottom(), b.left_top()];
         p.extend(egui::Shape::dashed_line(&c, Stroke::new(2.0, t.accent), 8.0, 6.0));
         icon(&p, Ic::Up, r.center() - vec2(0.0, 30.0), 44.0, t.link);
-        let name = e.look(|ix| ix.get(self.folder()).map(|i| i.name.clone())).unwrap_or("Quick drop".into());
+        let name = e.look(|ix| ix.get(self.folder()).map(|i| i.name.clone())).unwrap_or(self.top_name().into());
         text(&p, r.center() + vec2(0.0, 16.0), Align2::CENTER_CENTER, &format!("Let go to add to {name}"), 17.0, W::M, t.ink, r.width() - 60.0);
     }
 
@@ -2174,10 +2396,29 @@ impl What {
     }
 }
 
-fn folder_facts(e: &Engine, folder: Id) -> FolderFacts {
+/// The files that were added last, newest first.
+fn newest(p: &Peek, most: usize) -> Vec<Row> {
+    let ix = p.index();
+    let mut l: Vec<&Item> = ix.all().filter(|i| !i.is_dir() && i.trashed == 0).collect();
+    let order = |a: &&Item, b: &&Item| b.added.cmp(&a.added).then_with(|| natural(&a.name, &b.name));
+    // Some more, for those in deleted or hidden folders.
+    if l.len() > 2 * most + 100 {
+        l.select_nth_unstable_by(2 * most + 99, order);
+        l.truncate(2 * most + 100);
+    }
+    l.sort_by(order);
+    l.into_iter().filter(|i| !ix.in_trash(i.id) && !ix.chain(i.id).first().is_some_and(|t| hidden(t))).take(most).map(|i| Row::new(p, i, true)).collect()
+}
+fn lately(e: &Engine, n: usize) -> Vec<Row> {
+    e.peek(|p| newest(p, n))
+}
+
+fn folder_facts(e: &Engine, folder: Id, whole: bool) -> FolderFacts {
     let (mut rows, ids, mut f) = e.peek(|p| {
         let ix = p.index();
-        let ids: Vec<Id> = if folder == Id::ROOT { ix.children(folder).filter(|i| !i.is_dir()).map(|i| i.id).collect() } else { ix.below(folder).into_iter().filter(|i| ix.get(*i).is_some_and(|i| !i.is_dir())).collect() };
+        let ids: Vec<Id> = if folder == Id::ROOT && whole {
+            ix.all().filter(|i| !i.is_dir() && i.trashed == 0 && !ix.in_trash(i.id)).map(|i| i.id).collect()
+        } else if folder == Id::ROOT { ix.children(folder).filter(|i| !i.is_dir()).map(|i| i.id).collect() } else { ix.below(folder).into_iter().filter(|i| ix.get(*i).is_some_and(|i| !i.is_dir())).collect() };
         let mut kinds: Vec<(Sort, usize)> = vec![];
         let mut rows = vec![];
         for i in ids.iter().filter_map(|i| ix.get(*i)) {
@@ -2236,6 +2477,38 @@ fn natural(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 /// How many pictures are in each line of an album.
+/// What can be done with a folder.
+fn folder_items(ui: &mut Ui, t: &Th, i: &Item, mounted: bool) -> Option<Act> {
+    let mut a = None;
+    if item(ui, t, Ic::Pin, if i.pinned { "Unpin" } else { "Pin to the top" }) {
+        a = Some(Act::Pin(i.id, !i.pinned));
+    }
+    if item(ui, t, Ic::Pen, "Rename") {
+        a = Some(Act::Rename(i.id));
+    }
+    if item(ui, t, Ic::Star, "Colour and picture") {
+        a = Some(Act::Look(i.id));
+    }
+    gap(ui, t);
+    if mounted && item(ui, t, Ic::Folder, "Show in file manager") {
+        a = Some(Act::Reveal(i.id));
+    }
+    if item(ui, t, Ic::Down, "Save a copy…") {
+        a = Some(Act::Copy(vec![i.id]));
+    }
+    if item(ui, t, Ic::Screen, "Keep on this PC") {
+        a = Some(Act::Keep(vec![i.id], true));
+    }
+    if item(ui, t, Ic::Cloud, "Free up space here") {
+        a = Some(Act::Free(vec![i.id]));
+    }
+    gap(ui, t);
+    if item_c(ui, t, Ic::Trash, "Delete", t.danger) {
+        a = Some(Act::Trash(vec![i.id]));
+    }
+    a
+}
+
 fn album_lines(n: usize) -> Vec<usize> {
     let lines = if n == 4 { 2 } else { n.div_ceil(3) };
     (0..lines).map(|i| n / lines + (i < n % lines) as usize).collect()
@@ -2252,7 +2525,7 @@ fn wrapped(p: &Painter, s: &str, size: f32, w: W, c: Color32, width: f32, lines:
 }
 
 pub fn bar(p: &Painter, r: Rect, share: f32, t: &Th) {
-    p.rect_filled(r, r.height() / 2.0, if t.dark { t.line } else { mix(t.line, t.sub, 0.15) });
+    p.rect_filled(r, r.height() / 2.0, if t.dark { mix(t.side, t.ink, 0.13) } else { mix(t.line, t.sub, 0.15) });
     let w = (r.width() * share.clamp(0.0, 1.0)).max(r.height());
     p.rect_filled(Rect::from_min_size(r.min, vec2(w, r.height())), r.height() / 2.0, t.accent);
 }

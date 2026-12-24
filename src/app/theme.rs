@@ -9,14 +9,24 @@ pub struct Th {
     pub dark: bool,
     pub bg: Color32,
     pub rail: Color32,
+    pub rail_ink: Color32,
+    pub rail_on: Color32,
+    /// The bar on top of the window.
+    pub bar: Color32,
+    pub bar_ink: Color32,
     pub side: Color32,
     /// Behind the bubbles.
     pub chat: Color32,
+    /// What the chat's background turns into further down.
+    pub chat_end: Color32,
     pub bubble: Color32,
     /// The bar under the header.
     pub strip: Color32,
     pub sel: Color32,
     pub sel_ink: Color32,
+    /// Small words on a bubble, and ticks.
+    pub bubble_sub: Color32,
+    pub bubble_link: Color32,
     /// A chosen bubble or line.
     pub mark: Color32,
     pub accent: Color32,
@@ -38,54 +48,90 @@ const fn c(x: u32) -> Color32 {
 
 pub const DARK: Th = Th {
     dark: true,
-    bg: c(0x12181e),
-    rail: c(0x0d1217),
-    side: c(0x182028),
-    chat: c(0x10171d),
-    bubble: c(0x1c2630),
-    strip: c(0x151d24),
-    sel: c(0x2a5f8c),
-    sel_ink: c(0xdcebf7),
-    mark: c(0x24445f),
-    accent: c(0x55b2f0),
-    link: c(0x6cbcf2),
-    button: c(0x2a6fa8),
-    soft: c(0x24303b),
-    ink: c(0xe9eef3),
-    sub: c(0x93a4b3),
-    line: c(0x26313c),
-    field: c(0x0f151b),
-    warn: c(0xf0a06a),
-    danger: c(0xf08178),
-    menu: c(0x202b35),
+    bar: c(0x242f3d),
+    bar_ink: c(0x8b9bab),
+    bg: c(0x17212b),
+    rail: c(0x0e1621),
+    rail_ink: c(0x768c9e),
+    rail_on: c(0x5eb5f7),
+    side: c(0x17212b),
+    chat: c(0x0e1621),
+    chat_end: c(0x111c29),
+    bubble: c(0x2b5278),
+    bubble_sub: c(0xa3c4e2),
+    bubble_link: c(0x8fd0ff),
+    strip: c(0x17212b),
+    sel: c(0x2b5278),
+    sel_ink: c(0xc3dbef),
+    mark: c(0x3d6f9e),
+    accent: c(0x5eb5f7),
+    link: c(0x6ab7f2),
+    button: c(0x4082bc),
+    soft: c(0x242f3d),
+    ink: c(0xf5f5f5),
+    sub: c(0x8295a7),
+    line: c(0x101921),
+    field: c(0x242f3d),
+    warn: c(0xf5b07a),
+    danger: c(0xec7b78),
+    menu: c(0x1b2734),
 };
 
 pub const LIGHT: Th = Th {
     dark: false,
+    bar: c(0xe9edf0),
+    bar_ink: c(0x5f6c77),
     bg: c(0xffffff),
-    rail: c(0xdbe5ed),
-    side: c(0xf1f5f9),
-    chat: c(0xdfe9f1),
-    bubble: c(0xffffff),
-    strip: c(0xf8fafc),
-    sel: c(0xc4ddf1),
-    sel_ink: c(0x2f4a60),
-    mark: c(0xcfe5f6),
-    accent: c(0x1c78ba),
-    link: c(0x1c6ea8),
-    button: c(0x1c6ea8),
-    soft: c(0xe1eaf1),
-    ink: c(0x1d2b37),
-    sub: c(0x566775),
-    line: c(0xd5dfe7),
-    field: c(0xffffff),
+    rail: c(0x34475a),
+    rail_ink: c(0xaabccb),
+    rail_on: c(0xffffff),
+    side: c(0xffffff),
+    chat: c(0xb9d3e6),
+    chat_end: c(0xd3e3d2),
+    bubble: c(0xeaffd9),
+    bubble_sub: c(0x4b7a45),
+    bubble_link: c(0x2f8a3c),
+    strip: c(0xffffff),
+    sel: c(0x3a86bd),
+    sel_ink: c(0xe6f2fb),
+    mark: c(0xc4e8b4),
+    accent: c(0x3390d3),
+    link: c(0x1c74ae),
+    button: c(0x2f80b9),
+    soft: c(0xf1f3f5),
+    ink: c(0x101518),
+    sub: c(0x6a747c),
+    line: c(0xe3e8ec),
+    field: c(0xf1f3f5),
     warn: c(0xa65312),
-    danger: c(0xb3352b),
+    danger: c(0xc93a34),
     menu: c(0xffffff),
 };
 
 /// What a folder can be coloured with.
-pub const COLOURS: [Color32; 8] = [c(0x2a6fa8), c(0xc2553f), c(0x2f8577), c(0x7a5cc0), c(0xa8701c), c(0x4c6b88), c(0xb0487c), c(0x5e6a75)];
+pub const COLOURS: [Color32; 8] = [c(0x3f8fd2), c(0xd9605c), c(0x46a35e), c(0x8a6fd1), c(0xd98032), c(0x5b86a6), c(0xcf5f94), c(0x75848f)];
+
+impl Th {
+    /// Behind settings and the setup, where no chat is.
+    pub fn page(&self) -> Color32 {
+        if self.dark { self.chat } else { c(0xf0f2f5) }
+    }
+    /// A card in the cloud look, and the line around it.
+    pub fn card(&self) -> Color32 {
+        if self.dark { c(0x1b2734) } else { Color32::WHITE }
+    }
+    pub fn edge(&self) -> Color32 {
+        if self.dark { c(0x263443) } else { c(0xdfe5e9) }
+    }
+    /// A chosen line in a list.
+    pub fn pick(&self) -> Color32 {
+        mix(self.bg, self.accent, if self.dark { 0.26 } else { 0.20 })
+    }
+    /// The same colours, for what stands on a bubble.
+    pub fn on_bubble(&self) -> Th {
+        Th { sub: self.bubble_sub, link: self.bubble_link, ..*self }
+    }
+}
 
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
@@ -124,9 +170,12 @@ pub fn font(size: f32, w: W) -> FontId {
 pub fn install(ctx: &egui::Context) {
     let mut f = FontDefinitions::default();
     let base = f.families[&FontFamily::Proportional].clone();
-    for (name, family, weight) in [("hg", FontFamily::Proportional, 400.0), ("hg-half", FontFamily::Name("half".into()), 600.0), ("hg-bold", FontFamily::Name("bold".into()), 700.0)] {
-        let mut d = FontData::from_static(include_bytes!("../../assets/HankenGrotesk.ttf"));
-        d.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", weight)]);
+    for (name, family, file) in [
+        ("os", FontFamily::Proportional, &include_bytes!("../../assets/OpenSans-Regular.ttf")[..]),
+        ("os-half", FontFamily::Name("half".into()), &include_bytes!("../../assets/OpenSans-SemiBold.ttf")[..]),
+        ("os-bold", FontFamily::Name("bold".into()), &include_bytes!("../../assets/OpenSans-Bold.ttf")[..]),
+    ] {
+        let d = FontData::from_static(file);
         f.font_data.insert(name.into(), Arc::new(d));
         f.families.insert(family, std::iter::once(name.to_string()).chain(base.iter().cloned()).collect());
     }
@@ -322,6 +371,9 @@ icons! {
     Home "M4 11l8-7 8 7M6 10v9h12v-9M10 19v-5h4v5"
     Pause "M9 6v12M15 6v12"
     Resume "M8 5.500l10.500 6.500L8 18.500z"
+    Clock "M12 4a8 8 0 1 0 0 16a8 8 0 0 0 0-16M12 8v4l3 2"
+    Menu "M4 7h16M4 12h16M4 17h16"
+    Chevron "M5 9l7 7 7-7"
     Warn "M12 4l9 16H3zM12 10v4.500M12 17h.01"
 }
 
@@ -354,6 +406,86 @@ pub fn icon_w(p: &Painter, i: Ic, at: Pos2, size: f32, width: f32, color: Color3
             }
             p.add(Shape::line(pts, s));
         }
+    }
+}
+
+/// The background of a chat: little drawings on a soft change of colours.
+pub fn paper(ui: &egui::Ui, r: Rect, t: &Th) {
+    let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+    fade(&p, r, t.chat, t.chat_end);
+    let k = p.pixels_per_point();
+    // Drawn once for each window and size of its pixels.
+    let id = egui::Id::unique(("paper", k.to_bits()));
+    let tex = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
+        let o = egui::TextureOptions { wrap_mode: egui::TextureWrapMode::Repeat, ..egui::TextureOptions::LINEAR };
+        let x = ui.ctx().load_texture("paper", doodles((TILE * k).round() as usize), o);
+        ui.ctx().data_mut(|d| d.insert_temp(id, x.clone()));
+        x
+    });
+    let color = if t.dark { c(0x6fb4ea).gamma_multiply(0.075) } else { c(0x2f6f63).gamma_multiply(0.13) };
+    let uv = Rect::from_min_size(Pos2::ZERO, r.size() / TILE);
+    p.add(egui::epaint::RectShape::filled(r, 0.0, color).with_texture(tex.id(), uv));
+}
+
+const TILE: f32 = 480.0;
+
+/// One tile of them, white on nothing, `n` pixels wide. Fits to itself on all
+/// sides.
+fn doodles(n: usize) -> egui::ColorImage {
+    const ALL: [Ic; 22] = [Ic::Photo, Ic::Key, Ic::Cloud, Ic::Heart, Ic::Doc, Ic::Star, Ic::Music, Ic::Pack, Ic::Moon, Ic::Clip, Ic::Book, Ic::Film, Ic::Chat, Ic::Game, Ic::Home, Ic::Sun, Ic::Folder, Ic::Cap, Ic::Eye, Ic::Work, Ic::Pin, Ic::Drop];
+    const ACROSS: usize = 9;
+    let k = n as f32 / TILE;
+    let step = n as f32 / ACROSS as f32;
+    let mut a = vec![0f32; n * n];
+    for y in 0..ACROSS {
+        for x in 0..ACROSS {
+            // The same every time, but without an order to see.
+            let mut h = (x as u32 + 1).wrapping_mul(0x9E37_79B1) ^ (y as u32 + 7).wrapping_mul(0x85EB_CA77);
+            h = (h ^ h >> 15).wrapping_mul(0x2C1B_3C6D);
+            h ^= h >> 12;
+            let part = |k: u32| (h >> k & 0xff) as f32 / 255.0 - 0.5;
+            let at = pos2((x as f32 + if y % 2 == 0 { 0.25 } else { 0.75 }) * step + part(0) * 12.0 * k, (y as f32 + 0.5) * step + part(8) * 12.0 * k);
+            let turn = egui::emath::Rot2::from_angle(part(20) * 1.1);
+            let size = (26.0 + part(16) * 9.0) * k / 24.0;
+            for l in trace(ALL[(x * 7 + y * 5) % ALL.len()].path()) {
+                let l: Vec<Pos2> = l.iter().map(|q| at + turn * ((*q - pos2(12.0, 12.0)) * size)).collect();
+                for w in l.windows(2).chain(if l.len() == 1 { Some(&l[..]) } else { None }) {
+                    stroke(&mut a, n, w[0], w[w.len() - 1], 0.75 * k);
+                }
+            }
+        }
+    }
+    egui::ColorImage::new([n, n], a.iter().map(|v| Color32::from_white_alpha((v * 255.0) as u8)).collect())
+}
+
+/// A line of some thickness into a picture that goes on at its other side.
+fn stroke(a: &mut [f32], n: usize, from: Pos2, to: Pos2, half: f32) {
+    let r = Rect::from_two_pos(from, to).expand(half + 1.0);
+    let d = to - from;
+    for y in r.top().floor() as i32..=r.bottom().ceil() as i32 {
+        for x in r.left().floor() as i32..=r.right().ceil() as i32 {
+            let v = pos2(x as f32 + 0.5, y as f32 + 0.5) - from;
+            let along = if d.length_sq() > 0.0 { (v.dot(d) / d.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
+            let cover = (half + 0.5 - (v - d * along).length()).clamp(0.0, 1.0);
+            let p = &mut a[y.rem_euclid(n as i32) as usize * n + x.rem_euclid(n as i32) as usize];
+            *p = p.max(cover);
+        }
+    }
+}
+
+/// A chat bubble. The last one of several has a little tail.
+pub fn bubble(p: &Painter, r: Rect, fill: Color32, tail: bool) {
+    const R: u8 = 12;
+    p.rect_filled(r, egui::CornerRadius { nw: R, ne: R, sw: R, se: if tail { 0 } else { R } }, fill);
+    if tail {
+        let (a, b, c) = (r.right_bottom() - vec2(0.0, 11.0), r.right_bottom() - vec2(-0.5, 2.5), r.right_bottom() + vec2(7.0, 0.0));
+        let l: Vec<Pos2> = (0..=8).map(|i| i as f32 / 8.0).map(|t| (a.to_vec2() * (1.0 - t) * (1.0 - t) + b.to_vec2() * 2.0 * t * (1.0 - t) + c.to_vec2() * t * t).to_pos2()).collect();
+        let mut m = Mesh::default();
+        m.colored_vertex(r.right_bottom() - vec2(0.5, 0.0), fill);
+        l.iter().for_each(|q| m.colored_vertex(*q, fill));
+        (1..=8).for_each(|i| m.add_triangle(0, i, i + 1));
+        p.add(m);
+        p.add(Shape::line(l, Stroke::new(0.7, fill)));
     }
 }
 
@@ -506,6 +638,22 @@ pub fn picture(p: &Painter, tex: &egui::TextureHandle, r: Rect, round: egui::Cor
     let part = vec2(r.width() / k / s.x, r.height() / k / s.y);
     let uv = Rect::from_center_size(pos2(0.5, 0.5), part);
     p.add(egui::epaint::RectShape::filled(r, round, Color32::WHITE).with_texture(tex.id(), uv));
+}
+
+/// A round picture, a little lighter at the top.
+pub fn ball(p: &Painter, at: Pos2, r: f32, color: Color32) {
+    // Smooth at the edge, then the shades inside.
+    p.circle_filled(at, r, color);
+    let shade = |y: f32| mix(mix(color, Color32::WHITE, 0.20), mix(color, Color32::BLACK, 0.06), y);
+    let mut m = Mesh::default();
+    let n = 40;
+    m.colored_vertex(at, shade(0.5));
+    for k in 0..n {
+        let v = egui::Vec2::angled(std::f32::consts::TAU * k as f32 / n as f32);
+        m.colored_vertex(at + v * (r - 0.6), shade(v.y * 0.5 + 0.5));
+        m.add_triangle(0, k + 1, (k + 1) % n + 1);
+    }
+    p.add(m);
 }
 
 /// From one colour to another, downwards.

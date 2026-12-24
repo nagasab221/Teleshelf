@@ -37,7 +37,10 @@ impl Script {
             return;
         }
         ctx.request_repaint();
-        raw.events.retain(|e| !matches!(e, Event::PointerMoved(_) | Event::PointerGone | Event::MouseMoved(_)));
+        // A mouse moved by another program is wanted.
+        if std::env::var_os("TELESHELF_REAL_MOUSE").is_none() {
+            raw.events.retain(|e| !matches!(e, Event::PointerMoved(_) | Event::PointerGone | Event::MouseMoved(_)));
+        }
         raw.focused = true;
         if let Some((button, modifiers)) = self.held.take() {
             raw.events.push(Event::PointerButton { pos: self.at, button, pressed: false, modifiers });

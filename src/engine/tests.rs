@@ -203,6 +203,30 @@ async fn cut_off_uploads_go_on_where_they_were() {
     assert_eq!(a.text("more.bin").await, more);
 }
 
+/// How far it is counts what's done already, also after a restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn progress_is_that_of_all_that_was_asked_for() {
+    let w = world();
+    w.fake.slow.store(40, Relaxed);
+    let mut a = pc(&w.fake, &w.key);
+    until("ready", || a.e.is_ready()).await;
+    let size = 3 * BLOCK_PLAIN;
+    for n in 0..30 {
+        a.e.add_path(Id::ROOT, &w.file(&format!("{n}.bin"), size).0);
+    }
+    a.e.go_up.notify_waiters();
+    until("some of them", || a.e.batch().0 >= 8).await;
+    let all = |e: &Engine| (e.transfers().len(), e.batch());
+    a = a.restart(&w.fake, &w.key).await;
+    let (left, (n, bytes)) = all(&a.e);
+    assert!(n >= 8 && left + n as usize == 30 && bytes == n as u64 * size as u64, "{left} left, {n} done, {bytes} bytes");
+    // An older version didn't count them.
+    assert_eq!(a.e.st.lock().guess_batch(), (n, bytes));
+    w.fake.slow.store(0, Relaxed);
+    a.all_up().await;
+    assert_eq!(a.e.batch(), (0, 0));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lost_connection_only_delays() {
     let w = world();
