@@ -1132,8 +1132,9 @@ impl Files {
                 pair(r.top() + 39.0, &x.name, &show::percent(x.done, x.size), false);
                 line(EId::unique(("one", x.id, x.size)), r.top() + 49.0, of(x.done, x.size));
                 let part = if x.parts > 1 { format!(", part {} of {}", x.part, x.parts) } else { String::new() };
-                let more = self.transfers.iter().filter(|o| o.state == Going2::Now && o.id != x.id).count();
-                pair(r.top() + 63.0, &format!("{}{part}", show::part_of(x.done, x.size)), &if more > 0 { format!("and {more} more") } else { String::new() }, true);
+                // All that are still to come after this one.
+                let more = left.saturating_sub(self.transfers.iter().any(|o| o.id == x.id && o.kind == x.kind) as usize);
+                pair(r.top() + 63.0, &format!("{}{part}", show::part_of(x.done, x.size)), &if more > 0 { format!("and {} more", show::number(more)) } else { String::new() }, true);
             }
             let bad = if failed > 0 { format!(", {} failed", show::number(failed)) } else { String::new() };
             pair(r.top() + 84.0, &format!("{count}{bad}"), &show::percent(done, all), false);

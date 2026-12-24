@@ -3,7 +3,10 @@
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::Duration;
+
+use parking_lot::Mutex;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Wish {
@@ -13,6 +16,31 @@ pub enum Wish {
     /// Folders to keep on the shelf.
     Backup(Vec<PathBuf>),
     Quit,
+}
+
+/// What was asked for while this one was closing already.
+static LATE: Mutex<Option<Wish>> = Mutex::new(None);
+static CLOSING: AtomicBool = AtomicBool::new(false);
+
+/// From now on wishes are for the one that comes next.
+pub fn closing() {
+    CLOSING.store(true, SeqCst);
+}
+
+/// At the very end: starts again if someone asked for that meanwhile.
+pub fn again() {
+    use std::os::unix::process::CommandExt;
+    let Some(w) = LATE.lock().take() else { return };
+    let Ok(exe) = std::env::current_exe() else { return };
+    // After an update the old file is gone, and the new one has its name.
+    let exe = exe.to_str().and_then(|p| p.strip_suffix(" (deleted)")).map_or(exe.clone(), PathBuf::from);
+    let mut c = std::process::Command::new(exe);
+    match w {
+        Wish::Show | Wish::Quit => &mut c,
+        Wish::Add(l) => c.args(l),
+        Wish::Backup(l) => c.arg("--backup").args(l),
+    };
+    eprintln!("teleshelf: starting again: {}", c.exec());
 }
 
 pub struct Door {
@@ -64,12 +92,23 @@ impl Door {
                 let mut parts = b.split(|b| *b == 0);
                 let word = parts.next();
                 let paths = parts.map(|p| PathBuf::from(std::ffi::OsStr::from_bytes(p))).collect();
-                match word {
-                    Some(b"add") => got(Wish::Add(paths)),
-                    Some(b"backup") => got(Wish::Backup(paths)),
-                    Some(b"quit") => got(Wish::Quit),
-                    Some(b"show") => got(Wish::Show),
-                    _ => {}
+                let wish = match word {
+                    Some(b"add") => Wish::Add(paths),
+                    Some(b"backup") => Wish::Backup(paths),
+                    Some(b"quit") => Wish::Quit,
+                    Some(b"show") => Wish::Show,
+                    _ => continue,
+                };
+                if CLOSING.load(SeqCst) {
+                    let mut late = LATE.lock();
+                    *late = match (wish, late.take()) {
+                        (Wish::Quit, _) => None,
+                        // Files count for more than just a window.
+                        (Wish::Show, Some(l)) => Some(l),
+                        (w, _) => Some(w),
+                    };
+                } else {
+                    got(wish);
                 }
             }
         });

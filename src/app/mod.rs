@@ -429,11 +429,13 @@ impl App {
     }
 
     fn shut_down(&mut self, rt: &tokio::runtime::Runtime) {
+        crate::single::closing();
         // Everything is on the disk at all times, so whatever hangs in here
         // may be cut off.
         std::thread::spawn(|| {
             std::thread::sleep(Duration::from_secs(20));
             eprintln!("teleshelf: quitting took too long");
+            crate::single::again();
             std::process::exit(0);
         });
         if let Some(mut s) = self.shelf.take() {
@@ -442,7 +444,10 @@ impl App {
             if hidden {
                 Mount::forget(&self.home.hidden_folder());
             }
-            rt.block_on(s.engine.stop(Duration::from_secs(8)));
+            // With files under way the list would be old in a moment, and
+            // sending it would take long next to them. It's sent the next time.
+            let busy = s.engine.transfers().iter().any(|x| matches!(x.state, crate::engine::Going2::Now | crate::engine::Going2::Waiting));
+            rt.block_on(s.engine.stop(if busy { Duration::ZERO } else { Duration::from_secs(5) }));
             if let Some(tg) = &s.tg {
                 self.home.keep_login(&s.secrets.recovery(), &tg.login());
             }
@@ -454,6 +459,7 @@ impl App {
 
     fn quit(&mut self, ctx: &Context) {
         self.next = Some(Next::Quit);
+        crate::single::closing();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 

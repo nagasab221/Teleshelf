@@ -54,6 +54,7 @@ fn main() -> ExitCode {
     let r = teleshelf::app::run(home, &rt, door, wish, hidden);
     // Checks that are still waiting for an answer don't hold us up.
     rt.shutdown_timeout(std::time::Duration::from_secs(2));
+    teleshelf::single::again();
     match r {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
