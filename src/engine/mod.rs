@@ -616,6 +616,10 @@ impl Engine {
         let mut out: Vec<(i64, Transfer)> = vec![];
         for (id, h) in &st.here {
             let (Some(p), Some(i)) = (&h.pending, st.index.get(*id)) else { continue };
+            // In the trash it waits for nothing. Put back, it goes on.
+            if st.index.in_trash(*id) {
+                continue;
+            }
             let c = &p.content;
             let whole: u64 = (0..c.parts.len() as u32).map(|n| c.part_len(n)).sum();
             let going = p.going.as_ref().map_or(0, |g| (g.done.iter().map(|b| b.count_ones() as u64).sum::<u64>() * crate::crypto::BLOCK_PLAIN as u64).min(c.part_len(c.parts.len() as u32)));

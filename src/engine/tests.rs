@@ -1361,3 +1361,26 @@ async fn a_folder_can_be_added_right_after_the_start() {
         }
     }
 }
+
+/// Changed, and deleted before the change was up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whats_in_the_trash_isnt_waited_for_and_comes_back_whole() {
+    let w = world();
+    let a = pc(&w.fake, &w.key);
+    let id = a.e.add_bytes(Id::ROOT, "doc.txt", b"one").unwrap();
+    until("the first", || a.e.look(|ix| ix.get(id).is_some_and(|i| i.is_up()))).await;
+    a.all_up().await;
+    a.e.pause(true);
+    let f = a.e.open_work(id, true, Duration::from_secs(5)).await.unwrap();
+    f.write(0, b"two").unwrap();
+    a.e.close_work(id);
+    until("closing", || a.e.work(id).is_none()).await;
+    assert_eq!(a.e.transfers().len(), 1);
+    a.e.trash(&[id]);
+    a.e.pause(false);
+    assert!(a.e.transfers().is_empty());
+    a.e.restore_items(&[id]);
+    a.all_up().await;
+    a.e.free_space(&[id]);
+    assert_eq!(a.text("doc.txt").await, b"two");
+}

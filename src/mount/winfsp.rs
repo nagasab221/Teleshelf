@@ -843,7 +843,11 @@ mod tests {
             assert_eq!(fs::read_to_string(at.join("old.tmp")).unwrap(), "three");
             fs::remove_file(at.join("old.tmp")).unwrap();
             assert_eq!(names(at), ["doc.txt"]);
-            until("all of it", || e.transfers().is_empty());
+            let began = Instant::now();
+            while !e.transfers().is_empty() {
+                assert!(began.elapsed() < Duration::from_secs(20), "{:?}", e.transfers().iter().map(|t| format!("{:?} {:?} {} of {}", t.state, t.kind, t.done, t.size)).collect::<Vec<_>>());
+                std::thread::sleep(Duration::from_millis(20));
+            }
             e.free_space(&[e.look(|ix| ix.find("doc.txt")).unwrap()]);
             assert_eq!(fs::read_to_string(&p).unwrap(), "four");
         })
