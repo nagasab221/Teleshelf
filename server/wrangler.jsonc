@@ -6,5 +6,5 @@
   "workers_dev": true,
   "preview_urls": false,
   "observability": { "enabled": false },
-  "d1_databases": [{ "binding": "DB", "database_name": "teleshelf-accounts", "database_id": "local", "migrations_dir": "migrations" }]
+  "d1_databases": [{ "binding": "DB", "database_name": "teleshelf-accounts", "database_id": "c537f6a7-a1b3-4163-959b-f6ad2a88e692", "migrations_dir": "migrations" }]
 }

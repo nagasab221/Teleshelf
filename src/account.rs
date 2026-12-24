@@ -11,7 +11,7 @@ use std::time::Duration;
 use zeroize::Zeroize;
 
 /// Where the accounts are.
-const SERVER: &str = "";
+const SERVER: &str = "https://teleshelf-accounts.madebymanara.workers.dev";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Oops {
