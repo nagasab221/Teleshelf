@@ -1,78 +1,97 @@
 # Teleshelf
 
-Your files, encrypted, in a private Telegram channel of your own. You see them in Teleshelf's window and as a normal folder on your computer.
+Encrypted cloud storage in your own private Telegram channel, as a Linux app and as a normal folder. Written in Rust.
 
-- Files are locked on your computer before they leave. Telegram only sees scrambled files with meaningless names.
-- A bot that belongs to you moves the files. Teleshelf never signs in to your Telegram account.
-- Your files go to your channel and nowhere else. An account is optional and only saves your codes, locked with your password, so that another device can open the shelf with a username and a password.
-- Files of any size: large ones are split and put together again by themselves.
+![All files, with folders and what was added lately](docs/img/shelf.png)
 
-## Please know this first
+- **Encrypted before it leaves your computer.** Telegram only sees scrambled files with meaningless names.
+- **Your Telegram account stays out of it.** A bot of your own moves the files.
+- **Files of any size.** Large ones are split, and put together again by themselves.
 
-Teleshelf isn't made or approved by Telegram, and **Telegram's rules for bots don't allow using them as cloud storage**. It could remove your bot or channel, or limit your account, without a warning. If the bot goes, you make a new one and carry on. If the channel goes, its files are gone. A spare channel (below) helps against that, but not if Telegram closes your account. **Always keep another copy of what you can't lose.**
+> [!WARNING]
+> Teleshelf isn't made or approved by Telegram, and **Telegram's rules for bots don't allow using them as cloud storage**. Your bot, channel or account could be limited or closed without warning. Always keep another copy of what you can't lose.
 
-The **recovery key** you get during setup is the only way to open your files on another computer. Nobody can replace it.
+## Features
 
-## Install (Linux)
+| | |
+|---|---|
+| ![Photos by month](docs/img/photos.png) | ![A synced folder as a list, with a recording playing](docs/img/list.png) |
+| Photos and videos by month, with albums and favourites | See what's on this PC and what's only in the cloud |
 
-1. Unpack the archive and run `./install.sh` in it. It installs for your user only and needs no root.
-2. For the folder you need the package `fuse3`, for previews and small versions of videos `ffmpeg`, and to play videos inside Teleshelf `mpv` (its library, libmpv). Without mpv, videos open in another program.
-3. Start **Teleshelf** from the menu.
+**Files**
+- Drag and drop, search, sorting, trash, duplicates, first pages of PDFs
+- Copy a folder once, or keep it synced: new and changed files go up by themselves
+- The shelf as a folder, `~/Teleshelf`, and entries in Dolphin's right-click menu (both optional)
+- Files that are still on your PC open from there, without a download
+- Uploads go on where they were after a lost connection or a restart
 
-`./install.sh --remove` takes it off again. Without a finished program in the folder, the script builds one, which needs Rust.
+**Playing**
+- Videos play in the window, with a smaller 720p version for slow connections
+- Music and recordings with a playlist and speed from 0.5× to 2×
+
+**Safety**
+- A recovery key opens the shelf on any computer, also with a new bot
+- A spare channel with a copy of everything
+- A passcode that locks the app
+- An optional account (username and password, no email) that saves your codes, locked with your password
+
+**Looks**
+- Two layouts, *Cloud* (above) and *Chat* (below), six themes, accent colours, your own background
+
+![The chat layout in light colours](docs/img/chat.png)
+
+## Install
+
+You need Linux, [Rust](https://rustup.rs) and a C compiler.
+
+```sh
+git clone https://github.com/nagasab221/Teleshelf
+cd Teleshelf
+./install.sh
+```
+
+It installs for your user only, without root. `./install.sh --remove` takes it off again. Teleshelf offers new versions by itself.
+
+Optional packages:
+
+| Package | For |
+|---|---|
+| `fuse3` | The folder |
+| `ffmpeg` | Previews and small versions of videos |
+| `mpv` (libmpv) | Playing inside Teleshelf |
+| `poppler` (`pdftoppm`) | First pages of PDFs |
 
 ## Set up
 
-Press *Get started* and Teleshelf shows every step. In short, you need:
+Press *Get started*; the app shows every step. It takes about ten minutes, and you need:
 
-| What | Where |
-|---|---|
-| API ID and hash | [my.telegram.org](https://my.telegram.org/apps), under *API development tools* |
-| A bot token | [@BotFather](https://t.me/BotFather), send `/newbot` |
-| A private channel | In Telegram: *New Channel*, *Private Channel*. Teleshelf has a button that adds the bot. |
+1. An **API ID and hash** from [my.telegram.org](https://my.telegram.org/apps)
+2. A **bot token** from [@BotFather](https://t.me/BotFather)
+3. A **private channel** with the bot as an admin
 
-It takes about ten minutes. Each entry is checked at once.
+At the end you get a **recovery key**. Keep it somewhere other than this computer: without it nobody can open your files.
 
-## Every day
-
-- **Add files:** drop them on the window, copy them into `~/Teleshelf`, or right-click in Dolphin and choose *Copy to Teleshelf once*.
-- **A click opens.** To choose files instead, point at one and click the small box; then every click chooses, until you press Esc.
-- **A small screen** beside a file: it's on this computer, as the original or a copy, and opens right away. **A cloud with an arrow:** it's only in the channel and is downloaded first.
-- **One tick:** the file is only on this computer. **Two ticks:** it's in the channel.
-- **Free up space here** removes the copy on this computer, **Keep on this PC** always keeps one.
-- **Deleted files** wait in the trash for 30 days.
-- **Copied once, or kept synced:** what you drop on the window, or send with *Copy to Teleshelf once* in Dolphin, goes up as it is at that moment. With *Keep synced with Teleshelf*, or *Sync from this PC* in a folder's menu, new and changed files in that folder go up by themselves while Teleshelf runs. Synced folders have a green sign, and are listed under *Synced folders* in the settings. It goes one way: deleting on one side doesn't delete on the other, and changes on the shelf don't come back. Links and unfinished downloads are left out.
-- **Music and recordings** play in the window, one after the other, with a bar at the bottom: previous, next, speed, volume. Space pauses.
-- **PDFs** show their first page (needs `pdftoppm`, from poppler).
-- **Sorting:** the button at the top sorts by name, date or size, and each folder remembers it.
-- The folder and the right-click menu can be switched off, in the setup and in the settings.
-- **Looks:** under *Appearance* in the settings: two layouts, *Chat* (like Telegram) or *Cloud* (a column of folders, and files as cards), six themes, accent colours, and a background of your own.
-- **Two bars** at the bottom left show the file that's moving and everything together, with the speed and the time left. You can quit at any time: an upload goes on where it was.
-- **Files for other programs** are fetched whole first, with a progress bar, and then opened. Music and videos can start at once with *Play now*.
-- **Originals:** a file that's still where you added it from opens from there, without a download.
-- **Updates:** when a new version is out, a card on the left says so. *Update* fetches it and starts Teleshelf again; uploads go on where they were. The settings have a switch for it.
-- **Your picture** at the top of the menu and the settings: click it to choose one. It's kept on the shelf, encrypted, so your other devices show it too. JPEG, PNG or WebP, up to 20 MB, at least 160 × 160 pixels.
-- **Photos and videos** have favourites and albums, and the calendar at the top goes to a month. While choosing, the box beside a month takes all of it.
-- **Videos play in the window.** For large ones a 720p version is made and kept next to the original, encrypted too. It plays first when the original isn't on this computer; *Original* switches over.
-- **Make room on this computer:** *Storage*, *Free up space on this PC* compares a folder with the shelf byte for byte (by checksums, loading only about 20 MB) and lists what could be deleted here. It only moves files to the trash if you say so.
-- **Duplicates:** *Storage*, *Find duplicates*.
-- **Spare channel:** a second private channel to which Telegram copies everything. If the main one is lost, *Go on with the spare channel* makes it your shelf.
-- With an account, how Teleshelf looks and works goes along to your other devices.
-- **Passcode:** set one in the settings if others use this computer. It's asked for when Teleshelf starts and after a while without use; **Ctrl+L** locks at once. While locked, the folder is closed too. Forgotten? Log in to your account again or enter the recovery key, which takes it off.
-- Closing the window leaves Teleshelf running in the panel. **Ctrl+Q** quits.
-
-## On a new computer, or if the bot is banned
-
-With an account: install Teleshelf, press *Log in*, and enter your username and password.
-
-Without one: install Teleshelf, press *Log in*, then *Use the recovery key instead*, enter an API ID, hash and bot token (new ones are fine), make the bot an admin of the same channel, and enter your recovery key. Folders and names are back within minutes, and files are fetched when you open them.
-
-If Teleshelf itself doesn't work any more but you can still open the channel: download the parts in Telegram and use *Unlock parts you downloaded yourself* in the settings. The recovery key is all it needs.
+**On another computer:** press *Log in* and use your account, or the recovery key.
 
 ## Good to know
 
-- A shelf can be open on two computers. Each sees the other's changes within a few minutes. If both change the same file at once, only the newer one is kept.
-- Your codes and the recovery key are in the system's password store (KWallet, GNOME Keyring). With a passcode they're locked with it there.
-- What's kept on this computer for speed (copies of files, previews, the list of files) isn't encrypted, with or without a passcode. Use an encrypted disk if that matters to you.
-- With the folder switched off, files that you open with other programs come from a hidden folder that's there only while Teleshelf runs.
-- `TELESHELF_HOME=/some/folder teleshelf` opens a second shelf, kept apart from the first.
+- **One tick:** only on this computer so far. **Two ticks:** in the channel.
+- Syncing goes one way, from the PC to the shelf. Deleting on one side doesn't delete on the other.
+- Copies and previews on your computer aren't encrypted. Use an encrypted disk if that matters to you.
+- A click opens. To choose files, point at one and click its small box. **Ctrl+L** locks, **Ctrl+Q** quits.
+
+## How it works
+
+Every file has its own key and is sealed in 512 KB blocks with XChaCha20-Poly1305, in parts of up to 1.9 GB. The list of files is a local database with an encrypted copy pinned in the channel. If that's lost too, it can be rebuilt from the labels on the files.
+
+| Path | |
+|---|---|
+| `src/engine` | Uploads, downloads, syncing, spare channel |
+| `src/tg.rs` | Telegram, through [grammers](https://codeberg.org/Lonami/grammers) |
+| `src/mount.rs` | The folder (FUSE) |
+| `src/app` | The window ([egui](https://github.com/emilk/egui)) |
+| `server` | The account server, a Cloudflare Worker ([details](server/README.md)) |
+
+Run the tests with `cargo test --lib`. To use servers of your own, change the addresses in `src/account.rs` and `src/update.rs`.
+
+The Windows version isn't done yet.

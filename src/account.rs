@@ -266,7 +266,7 @@ mod tests {
         for bad in ["short", "aaaaaaaaaaaaa", "password12345", "1234567890"] {
             assert!(good_password("ann", bad).is_err(), "{bad}");
         }
-        assert!(good_password("fabri", "fabri2026!x").is_err());
+        assert!(good_password("robin", "robin2026!x").is_err());
     }
 
     /// Against the real worker on this computer: `TELESHELF_ACCOUNTS=http://127.0.0.1:8798`.
