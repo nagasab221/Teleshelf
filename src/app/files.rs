@@ -185,7 +185,9 @@ pub enum Act {
     /// Shows a file in the folder it's in.
     Find(Id),
     Open(Id),
-Pick(Id, bool),
+    Pick(Id, bool),
+    /// Chooses all of these too, or none of them any more.
+    PickAll(Vec<Id>, bool),
     Only(Id),
     Reveal(Id),
     /// In the program meant for it.
@@ -235,7 +237,8 @@ enum What {
     Album(Vec<usize>),
     /// Pictures side by side: which, where, how wide.
     Tiles(Vec<(usize, f32, f32)>),
-    Head(String),
+    /// A month, and which rows are in it.
+    Head(String, std::ops::Range<usize>),
 }
 
 #[derive(PartialEq, Clone, Default)]
@@ -275,6 +278,7 @@ pub struct Files {
     moving_at: Option<Instant>,
     pub pics: Pictures,
     back: super::backdrop::Backdrop,
+    face: super::face::Face,
     pub dialog: Option<Dialog>,
     viewer: Option<Viewer>,
     pub prefs: Prefs,
@@ -337,6 +341,7 @@ impl Files {
         self.drawer = false;
         self.pics.new_window();
         self.back.new_window();
+        self.face.new_window();
         self.viewer = None;
         self.sel.clear();
     }
@@ -413,7 +418,7 @@ impl Files {
             }
             if self.page == Page::Prefs {
                 let mut prefs = std::mem::take(&mut self.prefs);
-                prefs.draw(app, &e, ui, main, &mut super::prefs::Around { dialog: &mut self.dialog, pics: &mut self.pics, back: &mut self.back, acts: &mut self.acts });
+                prefs.draw(app, &e, ui, main, &mut super::prefs::Around { face: &mut self.face, dialog: &mut self.dialog, pics: &mut self.pics, back: &mut self.back, acts: &mut self.acts });
                 self.prefs = prefs;
             } else {
                 self.back.draw(app, &e, ui, main);
@@ -443,7 +448,7 @@ impl Files {
         {
             self.viewer = Some(v);
         }
-        self.drawer(app, ui, full);
+        self.drawer(app, &e, ui, full);
         for a in std::mem::take(&mut self.acts) {
             self.act(app, &e, a);
         }
@@ -641,6 +646,15 @@ impl Files {
                     self.anchor = Some(id);
                 }
             }
+            Act::PickAll(ids, on) => {
+                self.picking = true;
+                self.anchor = None;
+                if on {
+                    self.sel.extend(ids);
+                } else {
+                    self.sel.retain(|id| !ids.contains(id));
+                }
+            }
             Act::Open(id) => {
                 let Some(i) = e.look(|ix| ix.get(id).cloned()) else { return };
                 if i.trashed != 0 {
@@ -660,9 +674,9 @@ impl Files {
                     self.viewer = Some(Viewer::new(ids, id));
                     return;
                 }
-                self.open_outside(app, e, id);
+                app.open_file(id);
             }
-            Act::Outside(id) => self.open_outside(app, e, id),
+            Act::Outside(id) => app.open_file(id),
             Act::Reveal(id) => {
                 let Some(p) = self.outside(app, e, id).filter(|_| app.set.folder_on) else { return app.say("Turn on the folder in the settings to see it in your file manager.") };
                 reveal(&p);
@@ -735,13 +749,6 @@ impl Files {
     fn outside(&self, app: &App, e: &Engine, id: Id) -> Option<std::path::PathBuf> {
         let m = app.shelf.as_ref()?.mount.as_ref()?;
         Some(m.at().join(e.look(|ix| ix.path(id))))
-    }
-
-    pub fn open_outside(&self, app: &mut App, e: &Engine, id: Id) {
-        match self.outside(app, e, id) {
-            Some(p) => super::open_outside(p),
-            None => app.open_later(id),
-        }
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
@@ -844,7 +851,7 @@ impl Files {
     }
 
     /// The menu that slides in from the left.
-    fn drawer(&mut self, app: &mut App, ui: &mut Ui, full: Rect) {
+    fn drawer(&mut self, app: &mut App, e: &Arc<Engine>, ui: &mut Ui, full: Rect) {
         let t = app.t;
         let open = ui.ctx().animate_bool_with_time(EId::unique("drawer moves"), self.drawer, 0.14);
         if open == 0.0 {
@@ -858,7 +865,7 @@ impl Files {
             let r = Rect::from_min_size(full.min - vec2(WIDE * (1.0 - open), 0.0), vec2(WIDE, full.height()));
             ui.interact(r, EId::unique("drawer itself"), Sense::click());
             ui.painter().rect_filled(r, 0.0, t.side);
-            super::logo(ui, Rect::from_min_size(r.min + vec2(20.0, 18.0), vec2(48.0, 48.0)));
+            self.face.draw(app, e, ui, r.min + vec2(45.0, 43.0), 50.0);
             let title = if app.set.channel_title.is_empty() { "Teleshelf" } else { &app.set.channel_title };
             text(ui.painter(), r.min + vec2(20.0, 86.0), Align2::LEFT_CENTER, title, 14.0, W::M, t.ink, WIDE - 40.0);
             if !app.set.bot.is_empty() {
@@ -1711,6 +1718,33 @@ impl Files {
         }
     }
 
+    /// The box before a month, for everything in it at once.
+    fn month_box(&mut self, ui: &Ui, t: &Th, area: Rect, month: &str, rows: &[Row]) {
+        let q = ui.interact(area, EId::unique(("pick month", month)), Sense::CLICK);
+        named(&q, &format!("Choose all of {month}"));
+        if q.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let ids = || rows.iter().filter(|r| r.is_media()).map(|r| r.id);
+        let (all, some) = (ids().all(|i| self.sel.contains(&i)), ids().any(|i| self.sel.contains(&i)));
+        let c = pos2(area.left() + 17.0, area.top() + 15.0);
+        let b = Rect::from_center_size(c, vec2(18.0, 18.0));
+        let p = ui.painter();
+        if some {
+            p.rect_filled(b, 5.0, t.button);
+            if all {
+                check(p, c, 8.0, Th::ON);
+            } else {
+                p.hline(c.x - 4.5..=c.x + 4.5, c.y, Stroke::new(2.0, Th::ON));
+            }
+        } else {
+            p.rect(b, 5.0, t.field, Stroke::new(1.6, if q.hovered() { t.accent } else { t.sub }), StrokeKind::Inside);
+        }
+        if q.clicked() {
+            self.acts.push(Act::PickAll(ids().collect(), !all));
+        }
+    }
+
     fn menu(&mut self, q: &Response, t: &Th, r: &Row, m: Marks) {
         let mut a = None;
         let ids = self.with(r.id);
@@ -2110,6 +2144,7 @@ impl Files {
         let goal: f32 = if w > 900.0 { 150.0 } else { 122.0 };
         let mut y = 4.0;
         let mut last = String::new();
+        let mut head = None;
         let mut row: Vec<(usize, f32)> = vec![];
         let flush = |cells: &mut Vec<Cell>, y: &mut f32, row: &mut Vec<(usize, f32)>, full: bool| {
             if row.is_empty() {
@@ -2137,9 +2172,13 @@ impl Files {
                 if !last.is_empty() {
                     y += 8.0;
                 }
-                self.cells.push(Cell { y, h: 30.0, what: What::Head(m.clone()) });
+                head = Some(self.cells.len());
+                self.cells.push(Cell { y, h: 30.0, what: What::Head(m.clone(), i..i) });
                 y += 30.0;
                 last = m;
+            }
+            if let Some(What::Head(_, l)) = head.and_then(|n: usize| self.cells.get_mut(n)).map(|c| &mut c.what) {
+                l.end = i + 1;
             }
             let a = if r.facts.width > 0 { (r.facts.width as f32 / r.facts.height.max(1) as f32).clamp(0.55, 2.4) } else { 1.4 };
             row.push((i, a));
@@ -2167,7 +2206,7 @@ impl Files {
         let cells = std::mem::take(&mut self.cells);
         let rows = std::mem::take(&mut self.rows);
         let mut area = egui::ScrollArea::vertical().id_salt(("wall", self.at.0, format!("{:?}{:?}", self.page, self.part))).auto_shrink(false);
-        if let Some(c) = self.jump.take().and_then(|m| cells.iter().find(|c| matches!(&c.what, What::Head(s) if *s == m))) {
+        if let Some(c) = self.jump.take().and_then(|m| cells.iter().find(|c| matches!(&c.what, What::Head(s, _) if *s == m))) {
             area = area.vertical_scroll_offset((c.y - 6.0).max(0.0));
         }
         area.show_viewport(&mut c, |ui, vp| {
@@ -2181,8 +2220,14 @@ impl Files {
             let first = cells.partition_point(|c| c.y + c.h < vp.top());
             for c in cells[first..].iter().take_while(|c| c.y < vp.bottom()) {
                 match &c.what {
-                    What::Head(s) => {
-                        text(ui.painter(), o + vec2(2.0, c.y + 17.0), Align2::LEFT_CENTER, s, 13.0, W::M, t.ink, w);
+                    What::Head(s, l) => {
+                        // The box moves the words aside, in line with those on the pictures.
+                        let slide = ui.ctx().animate_bool_with_time(EId::unique(("month", s)), self.picking, 0.12);
+                        let at = o + vec2(2.0 + 30.0 * slide, c.y + 17.0);
+                        let g = text(ui.painter(), at, Align2::LEFT_CENTER, s, 13.0, W::M, t.ink, w - 32.0);
+                        if self.picking {
+                            self.month_box(ui, &t, Rect::from_min_max(pos2(o.x, o.y + c.y + 2.0), pos2(g.right() + 8.0, o.y + c.y + 30.0)), s, &rows[l.clone()]);
+                        }
                     }
                     What::Tiles(l) => {
                         for (i, x, wide) in l {

@@ -79,6 +79,11 @@ impl Engine {
 
     /// One block, straight from the channel.
     pub(super) async fn fetch(&self, c: &Content, block: u64, patience: Patience) -> Result<Vec<u8>, ReadError> {
+        self.fetch_in(c, block, patience, BLOCK, &|_| {}).await
+    }
+
+    /// The same in pieces of `step` bytes, side by side, telling of each.
+    async fn fetch_in(&self, c: &Content, block: u64, patience: Patience, step: usize, told: &(dyn Fn(usize) + Sync)) -> Result<Vec<u8>, ReadError> {
         let part = (block / c.part_blocks as u64) as usize;
         let Some(p) = c.parts.get(part) else { return Err(ReadError::Lost("it isn't in the channel yet".into())) };
         let at = (block % c.part_blocks as u64) * BLOCK as u64;
@@ -86,8 +91,13 @@ impl Engine {
         self.joined(patience).await?;
         self.down_rate.take(len).await;
         for again in [false, true] {
-            let b = self.remote.read(p.msg, at, len, patience).await?;
-            self.down.add(b.len());
+            let pieces = (0..len).step_by(step).map(|from| async move {
+                let b = self.remote.read(p.msg, at + from as u64, step.min(len - from), patience).await?;
+                self.down.add(b.len());
+                told(b.len());
+                Ok::<_, Error>(b)
+            });
+            let b = join_all(pieces.collect()).await.into_iter().collect::<Result<Vec<_>, _>>()?.concat();
             match crypto::open_block(&c.key, &c.sid.0, block, &b) {
                 Ok(b) => return Ok(b),
                 Err(_) if !again => {}
@@ -99,6 +109,11 @@ impl Engine {
 
     /// One block into the cache, once, however many want it.
     async fn need(&self, c: &Content, blob: &Blob, block: u64, lane: &Semaphore, patience: Patience) -> Result<(), ReadError> {
+        self.need_in(c, blob, block, lane, patience, BLOCK, &|_| {}).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn need_in(&self, c: &Content, blob: &Blob, block: u64, lane: &Semaphore, patience: Patience, step: usize, told: &(dyn Fn(usize) + Sync)) -> Result<(), ReadError> {
         if blob.has(block) {
             return Ok(());
         }
@@ -110,7 +125,7 @@ impl Engine {
                 return Ok(());
             }
             let _p = lane.acquire().await.expect("never closed");
-            let b = self.fetch(c, block, patience).await?;
+            let b = self.fetch_in(c, block, patience, step, told).await?;
             blob.put(block, &b).map_err(|e| ReadError::Disk(super::up::plain(&e)))
         }
         .await;
@@ -206,6 +221,26 @@ impl Engine {
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
         }
+    }
+
+    /// Whether all of a file can be read without the channel.
+    pub fn is_here(&self, id: Id) -> bool {
+        self.works.lock().contains_key(&id) || self.marks(&[id])[0].here || self.size(id) == 0
+    }
+
+    /// Brings a whole file here because someone's waiting for it, and tells
+    /// of every bit that arrives. Small pieces, so that a slow line moves too.
+    pub async fn bring(&self, id: Id, told: impl Fn(usize) + Sync) -> Result<(), ReadError> {
+        if self.is_here(id) {
+            return Ok(());
+        }
+        let c = self.content(id).ok_or(ReadError::Lost("it's gone".into()))?;
+        let blob = self.cache.get(c.sid, c.size).map_err(|e| ReadError::Disk(super::up::plain(&e)))?;
+        let (c, blob, told) = (&c, &*blob, &told);
+        let (step, wide) = if c.size <= 32 << 20 { (128 << 10, 2) } else { (256 << 10, 4) };
+        each_block((0..c.block_count()).filter(|b| !blob.has(*b)), wide, |b| async move { self.need_in(c, blob, b, &self.fast, Patience::Endless, step, told).await }).await?;
+        blob.save_map();
+        Ok(())
     }
 
     /// How many bytes of a file are on this computer, and how many it has.
@@ -396,7 +431,7 @@ impl Engine {
         let GetKind::Copy { to } = &g.kind else {
             let blob = self.cache.get(c.sid, c.size).map_err(disk)?;
             let blob = &blob;
-            each_block((0..c.block_count()).filter(|b| !blob.has(*b)), |b| async move {
+            each_block((0..c.block_count()).filter(|b| !blob.has(*b)), 8, |b| async move {
                 self.need(c, blob, b, &self.slow, Patience::Endless).await?;
                 self.tell();
                 Ok(())
@@ -430,7 +465,7 @@ impl Engine {
             let saved = Mutex::new(Instant::now());
             let (f, bits, done, saved) = (&f, &bits, &done, &saved);
             let todo: Vec<u64> = (0..c.block_count()).filter(|b| !has(*b)).collect();
-            each_block(todo.into_iter(), |b| async move {
+            each_block(todo.into_iter(), 8, |b| async move {
                 let _p = self.slow.acquire().await.expect("never closed");
                 // A piece may be in the cache already.
                 let near = self.cache.peek(c.sid, c.size).filter(|x| x.has(b));
@@ -520,12 +555,12 @@ pub fn check(path: &Path, c: &Content) -> std::io::Result<bool> {
     Ok(true)
 }
 
-/// Eight at a time; stops at the first that fails.
-async fn each_block<F: Future<Output = Result<(), ReadError>>>(blocks: impl Iterator<Item = u64>, one: impl Fn(u64) -> F) -> Result<(), ReadError> {
+/// `wide` at a time; stops at the first that fails.
+async fn each_block<F: Future<Output = Result<(), ReadError>>>(blocks: impl Iterator<Item = u64>, wide: usize, one: impl Fn(u64) -> F) -> Result<(), ReadError> {
     let mut blocks = blocks;
     let mut now: Vec<std::pin::Pin<Box<F>>> = vec![];
     loop {
-        while now.len() < 8
+        while now.len() < wide
             && let Some(b) = blocks.next()
         {
             now.push(Box::pin(one(b)));

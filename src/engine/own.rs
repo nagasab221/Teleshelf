@@ -18,6 +18,8 @@ struct Wish {
     path: Option<PathBuf>,
 }
 
+const FACE: &str = "your-picture.jpg";
+
 /// The name of what goes with one version of a file.
 fn small_name(id: Id, sid: Id) -> String {
     format!("{}-{}.mp4", id.hex(), sid.hex())
@@ -60,6 +62,7 @@ impl Engine {
         }
         Some(match pair(&i.name).and_then(|(id, _)| ix.get(id)) {
             Some(v) => format!("{}, small version", v.name),
+            None if i.name.starts_with("your-picture") => "Your picture".into(),
             None => "Background".into(),
         })
     }
@@ -167,18 +170,40 @@ impl Engine {
         Some(id)
     }
 
-    // ---- the picture behind the window ----
+    // ---- pictures of the person's own ----
 
     /// Keeps a picture (its bytes) as the background, in place of the last one.
     pub fn set_background(&self, picture: Option<&[u8]>) -> Option<Id> {
-        let old: Vec<Id> = self.look(|ix| ix.children(Id::OWN).filter(|i| i.name.starts_with("background")).map(|i| i.id).collect());
-        self.purge(&old);
-        let to = self.dir.join("work").join(Id::new().hex());
-        std::fs::write(&to, picture?).ok()?;
-        self.add_own("background.jpg", &to)
+        self.set_picture("background.jpg", picture)
     }
     pub fn background(&self) -> Option<Id> {
-        self.look(|ix| ix.children(Id::OWN).filter(|i| i.name.starts_with("background")).max_by_key(|i| i.added).map(|i| i.id))
+        self.pictures("background.jpg").into_iter().next()
+    }
+    /// The same for the one that stands for the person.
+    pub fn set_face(&self, picture: Option<&[u8]>) -> Option<Id> {
+        self.set_picture(FACE, picture)
+    }
+    pub fn face(&self) -> Option<Id> {
+        self.pictures(FACE).into_iter().next()
+    }
+
+    fn set_picture(&self, name: &str, picture: Option<&[u8]>) -> Option<Id> {
+        let old = self.pictures(name);
+        let Some(b) = picture else {
+            self.purge(&old);
+            return None;
+        };
+        let to = self.dir.join("work").join(Id::new().hex());
+        std::fs::write(&to, b).ok()?;
+        self.purge(&old);
+        self.add_own(name, &to)
+    }
+    /// The newest first. Two computers may each have added one.
+    fn pictures(&self, name: &str) -> Vec<Id> {
+        let stem = name.split('.').next().unwrap_or(name);
+        let mut l: Vec<(i64, Id)> = self.look(|ix| ix.children(Id::OWN).filter(|i| i.name.starts_with(stem)).map(|i| (i.added, i.id)).collect());
+        l.sort_by_key(|x| -x.0);
+        l.into_iter().map(|x| x.1).collect()
     }
 
     // ---- albums ----

@@ -93,6 +93,37 @@ impl World {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_is_brought_here_whole_before_it_is_opened() {
+    let w = world();
+    let a = pc(&w.fake, &w.key);
+    let size = 4 * BLOCK_PLAIN + 77_777;
+    let (p, bytes) = w.file("Report.pdf", size);
+    a.e.add_paths(Id::ROOT, vec![p, w.file("empty.txt", 0).0]);
+    until("adding", || a.e.look(|ix| ix.all().count()) == 2).await;
+    a.all_up().await;
+    a.e.publish().await.unwrap();
+
+    let b = pc(&w.fake, &w.key);
+    until("restoring", || b.e.is_ready()).await;
+    let id = b.e.look(|ix| ix.find("Report.pdf")).unwrap();
+    assert!(!b.e.is_here(id) && b.e.is_here(b.e.look(|ix| ix.find("empty.txt")).unwrap()));
+    // A piece that's here already isn't fetched again.
+    b.e.read(id, 0, 10, Duration::from_secs(5)).await.unwrap();
+    let (got, times) = (AtomicU64::new(0), AtomicU64::new(0));
+    b.e.bring(id, |n| {
+        got.fetch_add(n as u64, Relaxed);
+        times.fetch_add(1, Relaxed);
+    })
+    .await
+    .unwrap();
+    assert!(b.e.is_here(id));
+    let (got, rest) = (got.load(Relaxed), (size - BLOCK_PLAIN) as u64);
+    assert!(got >= rest && got < rest + 4096, "{got} of {rest}");
+    assert!(times.load(Relaxed) > 10, "told only {} times", times.load(Relaxed));
+    assert_eq!(b.text("Report.pdf").await, bytes);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn files_of_every_size_go_up_and_come_back() {
     let w = world();
     let a = pc(&w.fake, &w.key);
@@ -703,6 +734,10 @@ async fn whats_hidden_travels_but_isnt_shown() {
     a.e.add_to_album(album, &[f]);
     a.e.set_pinned(f, true);
     let back = a.e.set_background(Some(&noise(5000))).unwrap();
+    a.e.set_face(Some(&noise(2000))).unwrap();
+    a.e.set_face(None);
+    assert_eq!(a.e.face(), None);
+    let face = a.e.set_face(Some(&noise(2000))).unwrap();
     let sid = a.e.content(f).unwrap().sid;
     let small = a.dir.path().join("small");
     std::fs::write(&small, noise(700_000)).unwrap();
@@ -710,7 +745,7 @@ async fn whats_hidden_travels_but_isnt_shown() {
     assert_eq!(a.e.small_of(f), Some(small));
     a.all_up().await;
     a.e.publish_now().await.unwrap();
-    assert_eq!(a.e.look(|ix| (ix.all().count(), ix.every().count())), (4, 9));
+    assert_eq!(a.e.look(|ix| (ix.all().count(), ix.every().count())), (4, 10));
     assert_eq!(a.paths().len(), 4);
 
     // Another computer has it all, and nothing in odd places.
@@ -720,7 +755,7 @@ async fn whats_hidden_travels_but_isnt_shown() {
     let l = b.e.albums();
     assert!(l.len() == 1 && l[0].name == "Summer" && l[0].files.len() == 2);
     assert!(b.e.look(|ix| ix.get(f).unwrap().pinned));
-    assert_eq!((b.e.small_of(f), b.e.background()), (Some(small), Some(back)));
+    assert_eq!((b.e.small_of(f), b.e.background(), b.e.face()), (Some(small), Some(back), Some(face)));
     assert_eq!(b.e.read(small, 0, 10, Duration::from_secs(5)).await.unwrap().len(), 10);
     // Clearing the cache knows them.
     b.e.trim_cache(u64::MAX);
@@ -746,7 +781,7 @@ async fn whats_hidden_travels_but_isnt_shown() {
     let c = pc(&w.fake, &w.key);
     until("the labels", || c.e.is_ready()).await;
     assert_eq!(c.paths(), a.paths());
-    assert_eq!((c.e.small_of(f), c.e.background()), (Some(small), Some(back)));
+    assert_eq!((c.e.small_of(f), c.e.background(), c.e.face()), (Some(small), Some(back), Some(face)));
 
     // It goes when the file goes, and its messages with it.
     c.e.purge(&[f]);
@@ -754,8 +789,8 @@ async fn whats_hidden_travels_but_isnt_shown() {
     assert!(c.e.look(|ix| ix.get(small).is_none()));
     c.e.publish_now().await.unwrap();
     assert!(c.e.look(|ix| ix.get(back).is_some()));
-    // b, c, the background and the list.
-    assert_eq!(w.fake.count(), 4);
+    // b, c, the background, the person's picture and the list.
+    assert_eq!(w.fake.count(), 5);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

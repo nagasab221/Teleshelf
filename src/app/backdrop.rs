@@ -7,7 +7,7 @@ use crate::engine::Engine;
 use crate::home::{Back, Look};
 use crate::model::Id;
 use eframe::egui::{self, Color32, ColorImage, Rect, TextureHandle, TextureOptions, Ui};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 use tokio::task::AbortHandle;
@@ -51,17 +51,7 @@ impl Backdrop {
                 // Not holding on to the shelf while it waits.
                 let (e, ctx) = (Arc::downgrade(e), ctx.clone());
                 let task = app.rt.spawn(async move {
-                    let size = e.upgrade().map_or(0, |e| e.size(id));
-                    let mut b = Vec::with_capacity(size as usize);
-                    while (b.len() as u64) < size {
-                        let Some(e) = e.upgrade() else { return };
-                        let r = e.read(id, b.len() as u64, 4 << 20, Duration::from_secs(60)).await;
-                        drop(e);
-                        match r {
-                            Ok(p) if !p.is_empty() => b.extend(p),
-                            _ => tokio::time::sleep(Duration::from_secs(5)).await,
-                        }
-                    }
+                    let Some(b) = fetch(e, id).await else { return };
                     let img = tokio::task::spawn_blocking(move || if blur { soften(&b) } else { unpack(&b, MOST) }).await.ok().flatten();
                     let _ = tx.send(img);
                     ctx.request_repaint();
@@ -108,6 +98,22 @@ impl App {
     pub fn ground(&self, c: Color32) -> Color32 {
         if self.set.back == Back::Picture { c.gamma_multiply(if self.t.dark { 0.80 } else { 0.86 }) } else { c }
     }
+}
+
+/// All of a picture, however long that takes. Doesn't keep the shelf open.
+pub async fn fetch(e: Weak<Engine>, id: Id) -> Option<Vec<u8>> {
+    let size = e.upgrade()?.size(id);
+    let mut b = Vec::with_capacity(size as usize);
+    while (b.len() as u64) < size {
+        let e = e.upgrade()?;
+        let r = e.read(id, b.len() as u64, 4 << 20, Duration::from_secs(60)).await;
+        drop(e);
+        match r {
+            Ok(p) if !p.is_empty() => b.extend(p),
+            _ => tokio::time::sleep(Duration::from_secs(5)).await,
+        }
+    }
+    Some(b)
 }
 
 /// Blurred so much that a small one will do.

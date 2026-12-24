@@ -43,7 +43,9 @@ It takes about ten minutes. Each entry is checked at once.
 - **Back up a folder:** right-click it in Dolphin and choose *Back up this folder with Teleshelf*, or add it under *Backups* in the settings. New and changed files in it go up by themselves while Teleshelf runs. Deleting a file on the computer doesn't delete it from the shelf. Links and unfinished downloads are left out.
 - The folder and the right-click menu can be switched off, in the setup and in the settings.
 - **Looks:** under *Appearance* in the settings: two layouts, *Chat* (like Telegram) or *Cloud* (a tree of folders and cards), six themes, accent colours, and a background of your own.
-- **Photos and videos** have favourites and albums, and the calendar at the top goes to a month.
+- **Files for other programs** are fetched whole first, with a progress bar, and then opened. Music and videos can start at once with *Play now*.
+- **Your picture** at the top of the menu and the settings: click it to choose one. It's kept on the shelf, encrypted, so your other devices show it too. JPEG, PNG or WebP, up to 20 MB, at least 160 × 160 pixels.
+- **Photos and videos** have favourites and albums, and the calendar at the top goes to a month. While choosing, the box beside a month takes all of it.
 - **Videos play in the window.** For large ones a 720p version is made and kept next to the original, encrypted too. It plays first when the original isn't on this computer; *Original* switches over.
 - **Make room on this computer:** *Storage*, *Free up space on this PC* compares a folder with the shelf byte for byte (by checksums, loading only about 20 MB) and lists what could be deleted here. It only moves files to the trash if you say so.
 - **Duplicates:** *Storage*, *Find duplicates*.

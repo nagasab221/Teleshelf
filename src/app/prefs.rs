@@ -99,6 +99,7 @@ pub struct Prefs {
 
 /// What a page may use besides the app.
 pub struct Around<'a> {
+    pub face: &'a mut super::face::Face,
     pub dialog: &'a mut Option<Dialog>,
     pub pics: &'a mut Pictures,
     pub back: &'a mut Backdrop,
@@ -246,24 +247,7 @@ impl Pane<'_> {
     fn slider(&mut self, name: &str, now: &mut f32) -> (bool, bool) {
         let r = self.line(name);
         let b = Rect::from_min_max(pos2(r.left() + r.width() * 0.42, r.top()), pos2(r.right() - 24.0, r.bottom()));
-        let q = self.ui.interact(b.expand2(vec2(8.0, -6.0)), EId::unique(("slider", name)), Sense::click_and_drag());
-        let mut moved = false;
-        if let Some(p) = q.interact_pointer_pos() {
-            let new = ((p.x - b.left()) / b.width()).clamp(0.0, 1.0);
-            moved = new != *now;
-            *now = new;
-        }
-        let t = &self.t;
-        let (p, y) = (self.ui.painter(), b.center().y);
-        let x = b.left() + b.width() * *now;
-        p.rect_filled(Rect::from_x_y_ranges(b.x_range(), y - 1.5..=y + 1.5), 1.5, mix(t.soft, t.sub, 0.35));
-        p.rect_filled(Rect::from_x_y_ranges(b.left()..=x, y - 1.5..=y + 1.5), 1.5, t.accent);
-        p.circle_filled(pos2(x, y), if q.hovered() || q.dragged() { 7.5 } else { 6.5 }, t.accent);
-        if q.hovered() || q.dragged() {
-            self.ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        named(&q, name);
-        (moved, q.drag_stopped() || q.clicked())
+        slide(self.ui, &self.t, b, name, now)
     }
     fn progress(&mut self, share: f32) {
         bar(self.ui.painter(), Rect::from_min_size(pos2(self.x + 16.0, self.y + 4.0), vec2(self.w - 32.0, 4.0)), share, &self.t);
@@ -394,7 +378,7 @@ impl Prefs {
         let (used, files, bytes) = self.sums(e);
         // Who and what this is about.
         let c = pos2(p.x + 46.0, p.y + 34.0);
-        badge(p.ui.painter(), c, 60.0, t.button, Ic::Cloud);
+        a.face.draw(app, e, p.ui, c, 60.0);
         let title = if app.set.channel_title.is_empty() { "Your shelf" } else { &app.set.channel_title };
         let x = p.x + 90.0;
         let w = p.w - 106.0;
@@ -1037,7 +1021,7 @@ fn listen(app: &App) -> AbortHandle {
 }
 
 /// On a screen nobody sees, no window to choose files can be used.
-fn chosen_for_a_test(_what: &str) -> Option<PathBuf> {
+pub fn chosen_for_a_test(_what: &str) -> Option<PathBuf> {
     #[cfg(debug_assertions)]
     return std::env::var_os(_what).map(PathBuf::from);
     #[cfg(not(debug_assertions))]

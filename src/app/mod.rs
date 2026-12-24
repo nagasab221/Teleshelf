@@ -1,10 +1,12 @@
 //! The window.
 
 mod backdrop;
+mod coming;
 mod dialogs;
 mod film;
 #[cfg(target_os = "linux")]
 mod dnd;
+mod face;
 mod files;
 mod frame;
 mod guide;
@@ -63,6 +65,8 @@ pub enum Msg {
     Setup(setup::News),
     Viewed(Id, Option<egui::ColorImage>),
     Checked(Result<Vec<Id>, String>),
+    /// All of a file that's to be opened is here.
+    Here(Id, Result<(), String>),
     Parts(String),
     Left,
     /// What came of a change to the account, and what to say.
@@ -74,6 +78,8 @@ pub enum Msg {
     Shared(Option<crate::home::Shared>),
     /// A picture for behind the files.
     Behind(Option<Vec<u8>>),
+    /// A picture of the person's own to be cut out, or why it won't do.
+    Face(Result<egui::ColorImage, String>),
     /// A channel was found that could be the spare one.
     Spare(Result<crate::tg::Channel, String>),
     /// What's safe to delete in a folder here.
@@ -100,6 +106,12 @@ impl Post {
             c.request_repaint();
         }
     }
+    /// Something that's shown has moved on.
+    fn wake(&self) {
+        if let Some(c) = self.window.lock().as_ref() {
+            c.request_repaint_after(Duration::from_millis(100));
+        }
+    }
 }
 
 struct Shelf {
@@ -110,6 +122,8 @@ struct Shelf {
     mount: Option<Mount>,
     /// To be opened as soon as that's there.
     to_open: Vec<Id>,
+    /// Not whole here yet, but wanted by another program.
+    coming: Vec<coming::Coming>,
     /// Why there's no folder.
     mount_problem: Option<String>,
 }
@@ -486,7 +500,8 @@ impl App {
 
     /// Asks for the passcode from now on. The work goes on behind it.
     fn lock_now(&mut self) {
-        let Some(s) = self.shelf.as_ref().filter(|s| s.secrets.lock.is_some() && self.lock.is_none()) else { return };
+        let Some(s) = self.shelf.as_mut().filter(|s| s.secrets.lock.is_some() && self.lock.is_none()) else { return };
+        s.coming.clear();
         self.lock = Some(lock::Locked::running(&s.secrets));
         if let Some(m) = &s.mount {
             m.shut(true);
@@ -572,7 +587,7 @@ impl App {
         }
         let spare = o.engine.spare_channel();
         self.shared = Some(self.set.shared(spare));
-        self.shelf = Some(Shelf { engine: o.engine, tg: o.tg, secrets: o.secrets, mount: None, to_open: vec![], mount_problem: None });
+        self.shelf = Some(Shelf { engine: o.engine, tg: o.tg, secrets: o.secrets, mount: None, to_open: vec![], coming: vec![], mount_problem: None });
         self.screen = Screen::Main(Default::default());
         self.mount();
         let l = std::mem::take(&mut self.waiting);
@@ -752,6 +767,7 @@ impl App {
                     f.viewed(&c, id, img);
                 }
             }
+            Msg::Here(id, r) => self.is_here(id, r),
             Msg::Checked(r) => {
                 if let Screen::Main(f) = &mut self.screen {
                     f.prefs.checked(r);
@@ -845,6 +861,14 @@ impl App {
                     }
                 }
             }
+            Msg::Face(Ok(i)) => {
+                if let Screen::Main(f) = &mut self.screen
+                    && self.lock.is_none()
+                {
+                    f.dialog = Some(dialogs::Dialog::Face(face::Crop::new(i)));
+                }
+            }
+            Msg::Face(Err(why)) => self.say(why),
             Msg::Behind(None) => self.say("That picture can't be read."),
             Msg::Spare(r) => {
                 if let Screen::Main(f) = &mut self.screen {
@@ -992,7 +1016,8 @@ impl App {
         } else {
             self.draw_screen(ui, full);
         }
-        self.draw_toast(ui, full);
+        let up = if self.lock.is_none() { self.draw_coming(ui, full) } else { 0.0 };
+        self.draw_toast(ui, full.with_max_y(full.bottom() - up));
         frame::pointer(&ctx, edge);
         #[cfg(debug_assertions)]
         {

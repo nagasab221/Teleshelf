@@ -26,6 +26,8 @@ pub enum Dialog {
     Guide { page: usize },
     /// Something that's better asked about first.
     Sure(Sure),
+    /// Cutting out the person's own picture.
+    Face(super::face::Crop),
 }
 
 pub enum Sure {
@@ -157,6 +159,7 @@ impl Dialog {
             Dialog::Account(a) => vec2(430.0, match a.doing { Doing::SignUp => 392.0, Doing::LogIn | Doing::Password => 326.0, Doing::Delete => 270.0 }),
             Dialog::Passcode(p) => vec2(480.0, p.tall),
             Dialog::Sure(s) => vec2(430.0, if let Sure::ToSpare(..) = s { 214.0 } else { 178.0 }),
+            Dialog::Face(_) => vec2(340.0, 400.0),
             Dialog::Guide { .. } => vec2((full.width() - 60.0).min(640.0), (full.height() - 60.0).min(640.0)),
         };
         let mut stay = true;
@@ -513,6 +516,16 @@ impl Dialog {
                     true
                 }
             },
+            Dialog::Face(x) => {
+                title(ui, "Your picture");
+                x.draw(ui, &t, pos2(c.center().x, c.top() + 28.0));
+                let (go, stop) = buttons(ui, "Use it", Kind::Main, true);
+                if go || enter {
+                    x.keep(app, e);
+                    return false;
+                }
+                !stop
+            }
             Dialog::Sure(s) => {
                 let (head, words, label) = match s {
                     Sure::TrashHere(n, size) => (format!("Move {} to this PC's trash?", show::count(*n, "file", "files")), format!("{} were found on the shelf, byte for byte. They're looked at once more before they go, and any that changed stay. Until you empty the trash, you can put them back.", show::size(*size)), "Move to the trash"),

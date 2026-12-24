@@ -205,3 +205,24 @@ pub fn disc(p: &egui::Painter, center: egui::Pos2, size: f32, color: Color32, i:
     p.circle_filled(center, size / 2.0, color);
     icon(p, i, center, size * 0.46, Th::ON);
 }
+
+/// A slider from 0 to 1. Returns whether it moved, and whether it was let go.
+pub fn slide(ui: &Ui, t: &Th, b: Rect, name: &str, now: &mut f32) -> (bool, bool) {
+    let q = ui.interact(b.expand2(vec2(8.0, -6.0)), Id::unique(("slider", name)), Sense::click_and_drag());
+    let mut moved = false;
+    if let Some(p) = q.interact_pointer_pos() {
+        let new = ((p.x - b.left()) / b.width()).clamp(0.0, 1.0);
+        moved = new != *now;
+        *now = new;
+    }
+    let (p, y) = (ui.painter(), b.center().y);
+    let x = b.left() + b.width() * *now;
+    p.rect_filled(Rect::from_x_y_ranges(b.x_range(), y - 1.5..=y + 1.5), 1.5, mix(t.soft, t.sub, 0.35));
+    p.rect_filled(Rect::from_x_y_ranges(b.left()..=x, y - 1.5..=y + 1.5), 1.5, t.accent);
+    p.circle_filled(pos2(x, y), if q.hovered() || q.dragged() { 7.5 } else { 6.5 }, t.accent);
+    if q.hovered() || q.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    named(&q, name);
+    (moved, q.drag_stopped() || q.clicked())
+}
