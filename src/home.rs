@@ -65,6 +65,9 @@ pub struct Secrets {
     pub api_hash: String,
     pub bot_token: String,
     pub key: [u8; 16],
+    /// Where they're also saved, if there's an account.
+    #[serde(default)]
+    pub account: Option<crate::account::Account>,
 }
 
 impl Secrets {

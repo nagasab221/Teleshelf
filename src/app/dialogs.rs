@@ -3,11 +3,12 @@
 use super::files::{Act, Files};
 use super::theme::*;
 use super::widgets::*;
-use super::{App, show};
+use super::{App, Msg, show};
 use crate::engine::Engine;
 use crate::model::{Id, Item};
 use eframe::egui::{self, Align2, Color32, Id as EId, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::sync::Arc;
+use zeroize::{Zeroize, Zeroizing};
 
 pub enum Dialog {
     NewFolder { parent: Id, name: String, fresh: bool },
@@ -18,10 +19,87 @@ pub enum Dialog {
     /// The recovery key, to look at again.
     Key { text: String },
     Leave,
+    Account(AccountForm),
     Guide { page: usize },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Doing {
+    SignUp,
+    LogIn,
+    Password,
+    Delete,
+}
+
+/// Signing up, logging in, or changing an account.
+pub struct AccountForm {
+    doing: Doing,
+    name: String,
+    a: String,
+    b: String,
+    fresh: bool,
+    pub busy: bool,
+    pub problem: Option<String>,
+}
+
+impl Drop for AccountForm {
+    fn drop(&mut self) {
+        self.a.zeroize();
+        self.b.zeroize();
+    }
+}
+
+impl AccountForm {
+    fn go(&mut self, app: &App) {
+        use crate::account::{Account, Oops, Shelf, good_name, good_password};
+        let Some(s) = &app.shelf else { return };
+        let name = match good_name(&self.name) {
+            Ok(n) => n,
+            Err(e) => return self.problem = Some(e.into()),
+        };
+        let new = match self.doing {
+            Doing::SignUp => Some(&self.a),
+            Doing::Password => Some(&self.b),
+            _ => None,
+        };
+        if let Some(Err(e)) = new.map(|p| good_password(&name, p)) {
+            return self.problem = Some(e.into());
+        }
+        if self.doing == Doing::SignUp && self.a != self.b {
+            return self.problem = Some("The two passwords aren't the same.".into());
+        }
+        self.busy = true;
+        self.problem = None;
+        let mine = Shelf::new(&s.secrets, app.set.channel, &app.set.channel_title);
+        let (doing, now, post) = (self.doing, s.secrets.account.clone(), app.post.clone());
+        let (a, b) = (Zeroizing::new(self.a.clone()), Zeroizing::new(self.b.clone()));
+        app.rt.spawn_blocking(move || {
+            let r = match (doing, now) {
+                (Doing::SignUp, _) => Account::sign_up(&name, &a, &mine).map(|a| (Some(a), format!("Signed up. On another device, log in as {name}."))),
+                (Doing::LogIn, _) => match Account::log_in(&name, &a) {
+                    Ok((_, there)) if there.key != mine.key => return post.send(Msg::Account(Err("This account opens another shelf. Sign up with another username for this one.".into()))),
+                    // This computer's are known to work.
+                    Ok((a, _)) => a.save(&mine).map(|_| (Some(a), format!("Logged in as {name}."))),
+                    Err(e) => Err(e),
+                },
+                (Doing::Password, Some(now)) => now.change_password(&a, &b, &mine).map(|a| (Some(a), "The password is changed. Your other devices stay open.".into())),
+                (Doing::Delete, Some(now)) if Account::new(&now.name, &a) != now => Err(Oops::Wrong),
+                (Doing::Delete, Some(now)) => now.delete().map(|_| (None, "The account is deleted. The shelf stays as it is.".into())),
+                _ => return,
+            };
+            post.send(Msg::Account(r.map_err(|e| match (e, doing) {
+                (Oops::Wrong, Doing::Password | Doing::Delete) => "That's not the password. If you changed it on another device, it's the new one that counts.".into(),
+                (e, _) => e.to_string(),
+            })));
+        });
+    }
+}
+
 impl Dialog {
+    pub fn account(name: Option<String>) -> Dialog {
+        let doing = if name.is_some() { Doing::Password } else { Doing::SignUp };
+        Dialog::Account(AccountForm { doing, name: name.unwrap_or_default(), a: String::new(), b: String::new(), fresh: true, busy: false, problem: None })
+    }
     pub fn new_folder(parent: Id) -> Dialog {
         Dialog::NewFolder { parent, name: String::new(), fresh: true }
     }
@@ -50,6 +128,7 @@ impl Dialog {
             Dialog::MoveTo { .. } => vec2(420.0, (full.height() - 80.0).min(460.0)),
             Dialog::Key { .. } => vec2(480.0, 214.0),
             Dialog::Leave => vec2(430.0, 196.0),
+            Dialog::Account(a) => vec2(430.0, match a.doing { Doing::SignUp => 392.0, Doing::LogIn | Doing::Password => 326.0, Doing::Delete => 270.0 }),
             Dialog::Guide { .. } => vec2((full.width() - 60.0).min(640.0), (full.height() - 60.0).min(640.0)),
         };
         let mut stay = true;
@@ -280,16 +359,89 @@ impl Dialog {
                 });
                 !shut
             }
+            Dialog::Account(a) => {
+                let had = app.shelf.as_ref().is_some_and(|s| s.secrets.account.is_some());
+                let tabs: &[(Doing, &str)] = if had { &[(Doing::Password, "Change password"), (Doing::Delete, "Delete account")] } else { &[(Doing::SignUp, "Sign up"), (Doing::LogIn, "Log in")] };
+                let mut x = c.left() - 6.0;
+                for (d, name) in tabs {
+                    let b = Rect::from_min_size(pos2(x, r.top() + 14.0), vec2(wide(ui, name) - 2.0, 32.0));
+                    let q = ui.interact(b, EId::unique(("account tab", *name)), Sense::click());
+                    named(&q, name);
+                    let on = a.doing == *d;
+                    if on || q.hovered() {
+                        ui.painter().rect_filled(b, 9.0, if on { mix(t.side, t.accent, 0.16) } else { t.soft });
+                    }
+                    text(ui.painter(), b.center(), Align2::CENTER_CENTER, name, 13.5, W::M, if on { t.link } else { t.sub }, b.width());
+                    if q.clicked() && !on && !a.busy {
+                        (a.doing, a.problem, a.fresh) = (*d, None, true);
+                        a.a.zeroize();
+                        a.b.zeroize();
+                    }
+                    x = b.right() + 2.0;
+                }
+                let mut y = r.top() + 58.0;
+                let about = match a.doing {
+                    Doing::SignUp => "Saves what opens this shelf, locked with your password. Nobody else can read it, not even the server.",
+                    Doing::LogIn => "For an account that opens this shelf already.",
+                    Doing::Password => "Other devices that are logged in stay open. They ask again when something is to be saved.",
+                    Doing::Delete => "Only the account goes. The shelf and its files stay as they are, and other devices stay open.",
+                };
+                y += para(ui.painter(), pos2(c.left(), y), about, 12.5, W::N, t.sub, c.width()).height() + 12.0;
+                let (mut first, mut last) = (None, None);
+                let mut put = |ui: &mut Ui, label: &str, s: &mut String, secret: bool| {
+                    text(ui.painter(), pos2(c.left() + 2.0, y + 8.0), Align2::LEFT_CENTER, label, 12.5, W::M, t.sub, c.width());
+                    let q = field(ui, &t, Rect::from_min_size(pos2(c.left(), y + 18.0), vec2(c.width(), 34.0)), EId::unique(("account", label)), s, Field { secret, ..Default::default() });
+                    named(&q, label);
+                    first.get_or_insert(q.id);
+                    last = Some(q.id);
+                    y += 62.0;
+                };
+                if !had {
+                    put(ui, "Username", &mut a.name, false);
+                }
+                put(ui, match a.doing { Doing::SignUp => "Password, 10 letters or more", Doing::Password => "Password now", _ => "Password" }, &mut a.a, true);
+                match a.doing {
+                    Doing::SignUp => put(ui, "The same password again", &mut a.b, true),
+                    Doing::Password => put(ui, "New password, 10 letters or more", &mut a.b, true),
+                    _ => {}
+                }
+                if a.fresh && let Some(id) = first {
+                    a.fresh = false;
+                    ui.ctx().memory_mut(|m| m.request_focus(id));
+                }
+                // Something was wrong: right back into the field.
+                if a.problem.is_some() && !a.busy && ui.ctx().memory(|m| m.focused().is_none()) && let Some(id) = last {
+                    ui.ctx().memory_mut(|m| m.request_focus(id));
+                }
+                if let Some(p) = &a.problem {
+                    para(ui.painter(), pos2(c.left(), y - 4.0), p, 12.5, W::N, t.danger, c.width());
+                }
+                let (label, kind) = match a.doing {
+                    Doing::SignUp => ("Sign up", Kind::Main),
+                    Doing::LogIn => ("Log in", Kind::Main),
+                    Doing::Password => ("Change it", Kind::Main),
+                    Doing::Delete => ("Delete the account", Kind::Danger),
+                };
+                let good = !a.busy && !a.name.trim().is_empty() && !a.a.is_empty() && (matches!(a.doing, Doing::LogIn | Doing::Delete) || !a.b.is_empty());
+                let (go, stop) = buttons(ui, if a.busy { "One moment…" } else { label }, kind, good);
+                if (go || enter && a.doing != Doing::Delete) && good {
+                    a.go(app);
+                }
+                !stop
+            }
             Dialog::Leave => {
-                title(ui, "Remove the shelf from this PC?");
+                let user = app.shelf.as_ref().and_then(|s| s.secrets.account.as_ref()).map(|a| a.name.clone());
+                title(ui, if user.is_some() { "Log out on this PC?" } else { "Remove the shelf from this PC?" });
                 let left = e.transfers().iter().filter(|x| x.kind == crate::engine::Way::Up).count();
                 let s = if left > 0 {
                     format!("{} aren't in the channel yet. What's only in Teleshelf's own folder would be lost. Everything in the channel stays, and you can restore it with your recovery key.", show::count(left, "file", "files"))
+                } else if let Some(n) = &user {
+                    format!("The shelf is taken off this PC, and your files stay in the channel. To open them again, here or anywhere, log in as {n}. Make sure you know your password.")
                 } else {
                     "Your files stay in the channel. To open them again, here or anywhere, you need your recovery key. Make sure you have it.".into()
                 };
                 para(ui.painter(), c.min + vec2(0.0, 28.0), &s, 13.5, W::N, if left > 0 { t.warn } else { t.sub }, c.width());
-                let (go, stop) = buttons(ui, "Remove from this PC", Kind::Danger, true);
+                let (go, stop) = buttons(ui, if user.is_some() { "Log out" } else { "Remove from this PC" }, Kind::Danger, true);
                 if go {
                     app.leave();
                     return false;

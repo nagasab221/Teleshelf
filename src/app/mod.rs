@@ -53,6 +53,8 @@ pub enum Msg {
     Checked(Result<Vec<Id>, String>),
     Parts(String),
     Left,
+    /// What came of a change to the account, and what to say.
+    Account(Result<(Option<crate::account::Account>, String), String>),
     Say(String),
 }
 
@@ -518,6 +520,32 @@ impl App {
             Msg::Left => {
                 self.set = self.home.settings();
                 self.open_shelf();
+            }
+            Msg::Account(r) => {
+                let Screen::Main(f) = &mut self.screen else { return };
+                match r {
+                    Ok((a, s)) => {
+                        f.dialog = None;
+                        if let Some(x) = &mut self.shelf {
+                            x.secrets.account = a;
+                            let (home, secrets, post) = (self.home.clone(), x.secrets.clone(), self.post.clone());
+                            self.rt.spawn(async move {
+                                if let Err(e) = home.keep_secrets(&secrets).await {
+                                    post.send(Msg::Say(format!("The login couldn't be kept on this computer: {e}")));
+                                }
+                            });
+                        }
+                        self.say(s);
+                    }
+                    Err(e) => {
+                        if let Some(dialogs::Dialog::Account(a)) = &mut f.dialog {
+                            a.busy = false;
+                            a.problem = Some(e);
+                        } else {
+                            self.say(e);
+                        }
+                    }
+                }
             }
             Msg::Say(s) => self.say(s),
         }

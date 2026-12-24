@@ -5,6 +5,7 @@ use super::guide::{self, Flow};
 use super::theme::*;
 use super::widgets::*;
 use super::{Msg, Opened, Post, nice, open_outside};
+use crate::account::{self, Account, Shelf};
 use crate::crypto::RecoveryKey;
 use crate::engine::{Fit, fits};
 use crate::home::{Look, Home, Secrets, Settings};
@@ -15,6 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::AbortHandle;
+use zeroize::{Zeroize, Zeroizing};
 
 /// What a check found out.
 pub enum News {
@@ -24,6 +26,18 @@ pub enum News {
     Key(u32, Result<Fit, String>),
     Saved(Result<PathBuf, String>),
     Done(Result<Box<(Opened, Settings)>, String>),
+    SignedUp(u32, Result<Account, String>),
+    /// Logged in; and the bot and channel, or what's wrong with them.
+    LoggedIn(u32, Result<Box<(Account, Shelf, Reached)>, String>),
+}
+
+/// How far a login got with Telegram.
+pub enum Reached {
+    All(Arc<Tg>, Channel, bool),
+    /// The bot works but isn't in the channel.
+    Bot(Arc<Tg>),
+    /// The token is no longer good.
+    Nothing,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -33,11 +47,15 @@ enum Way {
     New,
     /// There's a shelf already.
     Back,
+    /// And an account that knows how to open it.
+    Login,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
     Hello,
+    Login,
+    Account,
     How,
     Risks,
     Needs,
@@ -57,6 +75,8 @@ impl Page {
             Page::How => "How it works",
             Page::Risks => "Good to know first",
             Page::Needs => "What you need",
+            Page::Login => "Log in",
+            Page::Account => "Account",
             Page::Api => "API ID and hash",
             Page::Bot => "Your bot",
             Page::Channel => "Your channel",
@@ -110,6 +130,10 @@ pub struct Setup {
     was_wrong: bool,
     /// Opening downloaded parts without a bot.
     unlocking: bool,
+    account: Option<Account>,
+    name: String,
+    pass: String,
+    pass2: String,
 }
 
 impl Drop for Setup {
@@ -154,7 +178,7 @@ impl Setup {
     pub fn new(set: &Settings) -> Setup {
         // To look at a page without all that comes before it.
         #[cfg(debug_assertions)]
-        let page = if std::env::var_os("TELESHELF_LOOK_PAGE").is_some_and(|p| p == "pc") { Page::Pc } else if std::env::var_os("TELESHELF_LOOK_PAGE").is_some() { Page::Look } else { Page::Hello };
+        let page = if std::env::var_os("TELESHELF_LOOK_PAGE").is_some_and(|p| p == "pc") { Page::Pc } else if std::env::var_os("TELESHELF_LOOK_PAGE").is_some_and(|p| p == "account") { Page::Account } else if std::env::var_os("TELESHELF_LOOK_PAGE").is_some() { Page::Look } else { Page::Hello };
         #[cfg(not(debug_assertions))]
         let page = Page::Hello;
         Setup {
@@ -192,6 +216,10 @@ impl Setup {
             lost: false,
             fresh: true, was_wrong: false,
             unlocking: false,
+            account: None,
+            name: String::new(),
+            pass: String::new(),
+            pass2: String::new(),
         }
     }
 
@@ -226,8 +254,9 @@ impl Setup {
 
     fn pages(&self) -> &'static [Page] {
         match self.way {
-            Way::First => &[Page::How, Page::Risks, Page::Needs, Page::Api, Page::Bot, Page::Channel, Page::Key, Page::Look, Page::Pc, Page::Ready],
-            _ => &[Page::Api, Page::Bot, Page::Channel, Page::Key, Page::Look, Page::Pc],
+            Way::First => &[Page::How, Page::Risks, Page::Needs, Page::Api, Page::Bot, Page::Channel, Page::Key, Page::Account, Page::Look, Page::Pc, Page::Ready],
+            Way::Login => &[Page::Login, Page::Look, Page::Pc],
+            _ => &[Page::Api, Page::Bot, Page::Channel, Page::Key, Page::Account, Page::Look, Page::Pc],
         }
     }
     fn at(&self) -> usize {
@@ -345,9 +374,119 @@ impl Setup {
                     Err(e) => self.problem = Some(e),
                 }
             }
+            News::SignedUp(turn, r) if turn == self.turn => {
+                self.busy = false;
+                match r {
+                    Ok(a) => {
+                        self.account = Some(a);
+                        self.next();
+                    }
+                    Err(e) => self.problem = Some(e),
+                }
+            }
+            News::LoggedIn(turn, r) if turn == self.turn => {
+                self.busy = false;
+                match r {
+                    Ok(b) => self.logged_in(b.0, b.1, b.2),
+                    Err(e) => self.problem = Some(e),
+                }
+            }
             _ => {}
         }
         None
+    }
+
+    fn logged_in(&mut self, a: Account, s: Shelf, to: Reached) {
+        self.account = Some(a);
+        self.pass.zeroize();
+        self.pass2.zeroize();
+        self.id = s.api_id.to_string();
+        self.hash = s.api_hash.clone();
+        self.token = s.bot_token.clone();
+        self.api_ok = Some((s.api_id, s.api_hash.clone()));
+        self.known = Some(s.channel);
+        self.typed = s.key.clone();
+        if let Some(k) = RecoveryKey::parse(&s.key) {
+            self.key = k;
+        }
+        match to {
+            Reached::All(tg, c, _) => {
+                self.tg = Some(tg);
+                self.channel = Some(c);
+                self.taken = true;
+                self.key_ok = true;
+                self.next();
+            }
+            // The rest by hand, with what's known filled in. It's saved in the
+            // account at the end.
+            Reached::Bot(tg) => {
+                self.way = Way::Back;
+                self.tg = Some(tg);
+                self.go(Page::Channel);
+                self.problem = Some(format!("You're logged in, but the bot isn't an admin of {} any more. Add it again.", if s.title.is_empty() { "your channel" } else { &s.title }));
+            }
+            Reached::Nothing => {
+                self.way = Way::Back;
+                self.token.clear();
+                self.go(Page::Bot);
+                self.problem = Some("You're logged in, but the bot saved in your account doesn't work any more. Enter its new token, or make a new bot. Your account remembers it from then on.".into());
+            }
+        }
+    }
+
+    /// Puts what an account knows to use.
+    fn log_in(&mut self, rt: &tokio::runtime::Handle, post: &Post, forgot: bool) {
+        let name = match account::good_name(&self.name) {
+            Ok(n) => n,
+            Err(e) => return self.problem = Some(e.into()),
+        };
+        let key = if forgot {
+            let Some(k) = RecoveryKey::parse(&self.typed) else { return self.problem = Some("There's a mistake in the recovery key. It has 28 letters and digits.".into()) };
+            if let Err(e) = account::good_password(&name, &self.pass2) {
+                return self.problem = Some(e.into());
+            }
+            Some(k)
+        } else {
+            None
+        };
+        let pass = Zeroizing::new(if forgot { self.pass2.clone() } else { self.pass.clone() });
+        self.run(rt, post, |turn| async move {
+            let r = tokio::task::spawn_blocking(move || match key {
+                Some(k) => Account::reset(&name, &k, &pass),
+                None => Account::log_in(&name, &pass),
+            })
+            .await
+            .unwrap_or(Err(account::Oops::Server));
+            let (a, s) = match r {
+                Ok(r) => r,
+                Err(account::Oops::Wrong) if forgot => return News::LoggedIn(turn, Err("There's no account with this username and recovery key.".into())),
+                Err(e) => return News::LoggedIn(turn, Err(e.to_string())),
+            };
+            News::LoggedIn(turn, reach(&s).await.map(|to| Box::new((a, s, to))))
+        });
+    }
+
+    fn sign_up(&mut self, rt: &tokio::runtime::Handle, post: &Post) {
+        if self.account.is_some() {
+            return self.next();
+        }
+        let name = match account::good_name(&self.name) {
+            Ok(n) => n,
+            Err(e) => return self.problem = Some(e.into()),
+        };
+        if let Err(e) = account::good_password(&name, &self.pass) {
+            return self.problem = Some(e.into());
+        }
+        if self.pass != self.pass2 {
+            return self.problem = Some("The two passwords aren't the same.".into());
+        }
+        let (Some((api_id, api_hash)), Some(c)) = (self.api_ok.clone(), self.channel.clone()) else { return self.go(Page::Api) };
+        let s = Shelf::new(&Secrets { api_id, api_hash, bot_token: self.token.clone(), key: self.key.bytes(), account: None }, c.id, &c.title);
+        let pass = Zeroizing::new(self.pass.clone());
+        self.run(rt, post, |turn| async move {
+            let r = tokio::task::spawn_blocking(move || Account::sign_up(&name, &pass, &s)).await.unwrap_or(Err(account::Oops::Server));
+            News::SignedUp(turn, r.map_err(|e| e.to_string()))
+        });
     }
 
     // ---- checking ----
@@ -516,11 +655,17 @@ impl Setup {
         if let Ok(n) = self.cache.trim().replace(',', ".").parse::<f64>() {
             set.limits.cache = (n.max(1.0) * 1e9) as u64;
         }
-        let secrets = Secrets { api_id, api_hash, bot_token: self.token.clone(), key: self.key.bytes() };
+        let secrets = Secrets { api_id, api_hash, bot_token: self.token.clone(), key: self.key.bytes(), account: self.account.clone() };
         let home = home.clone();
         self.run(rt, post, |_| async move {
             let r = async {
                 home.keep_secrets(&secrets).await?;
+                // It may have been entered anew. If it can't be saved now, the
+                // shelf opens all the same.
+                if let Some(a) = secrets.account.clone() {
+                    let s = Shelf::new(&secrets, set.channel, &set.channel_title);
+                    let _ = tokio::task::spawn_blocking(move || a.save(&s)).await;
+                }
                 // The login that's there is used, instead of a new one.
                 home.keep_login(&secrets.recovery(), &tg.login());
                 tg.close();
@@ -570,10 +715,15 @@ impl Setup {
     fn hello(&mut self, ui: &mut Ui, full: Rect, t: &Th) {
         let w = 480.0;
         let x = full.center().x - w / 2.0;
-        let y = (full.center().y - 226.0).max(full.top() + 14.0);
+        // The words above make room in a small window.
+        let y = (full.center().y - 264.0).max(full.top() + 14.0).min(full.bottom() - 548.0);
         let p = ui.painter().clone();
-        super::logo(ui, Rect::from_center_size(pos2(full.center().x, y + 38.0), vec2(76.0, 76.0)));
-        text(&p, pos2(full.center().x, y + 104.0), Align2::CENTER_CENTER, "Welcome to Teleshelf", 25.0, W::B, t.ink, w);
+        if y >= full.top() {
+            super::logo(ui, Rect::from_center_size(pos2(full.center().x, y + 38.0), vec2(76.0, 76.0)));
+        }
+        if y + 90.0 >= full.top() {
+            text(&p, pos2(full.center().x, y + 104.0), Align2::CENTER_CENTER, "Welcome to Teleshelf", 25.0, W::B, t.ink, w);
+        }
         for (n, s) in ["Your files, encrypted, in a private Telegram channel of your own.", "You see them here and as a normal folder on your computer."].iter().enumerate() {
             text(&p, pos2(full.center().x, y + 134.0 + n as f32 * 19.0), Align2::CENTER_CENTER, s, 13.5, W::N, t.sub, w + 60.0);
         }
@@ -582,8 +732,12 @@ impl Setup {
         for (way, i, c, a, b) in [
             (Way::First, Ic::Book, COLOURS[0], "Yes, show me how", "Explains how it works and what to watch out for, then goes through every step with you. About 10 minutes."),
             (Way::New, Ic::Plus, COLOURS[2], "No, make a new shelf", "Straight to the forms. The instructions are there if you want them."),
-            (Way::Back, Ic::Cloud, COLOURS[3], "No, bring back my files", "For a new computer or a fresh installation. You need your recovery key."),
+            (Way::Login, Ic::Key, COLOURS[4], "No, log in", "You have a Teleshelf account. Your username and password are all you need."),
+            (Way::Back, Ic::Cloud, COLOURS[3], "No, bring back my files", "Without an account. You need your recovery key, a bot and your channel."),
         ] {
+            if way == Way::Login && !account::there() {
+                continue;
+            }
             let r = Rect::from_min_size(pos2(x, y), vec2(w, 68.0));
             let q = ui.interact(r, EId::unique(("way", a)), Sense::click());
             let h = ui.ctx().animate_bool_with_time(q.id, q.hovered() || q.has_focus(), 0.1);
@@ -657,6 +811,8 @@ impl Setup {
             Page::Risks => ("I understand, go on", self.agreed),
             Page::Api => (if self.busy { "Checking…" } else { "Check and go on" }, !self.id.trim().is_empty() && !self.hash.trim().is_empty()),
             Page::Bot => (if self.busy { "Checking…" } else { "Check and go on" }, !self.token.trim().is_empty()),
+            Page::Login => (if self.busy { "Logging in…" } else { "Log in" }, !self.name.trim().is_empty() && !self.pass.is_empty()),
+            Page::Account if self.account.is_none() => (if self.busy { "Signing up…" } else { "Sign up" }, !self.name.trim().is_empty() && !self.pass.is_empty() && !self.pass2.is_empty()),
             Page::Channel => ("Go on", self.channel.is_some() && (self.way == Way::Back || !self.taken)),
             Page::Key if self.way == Way::Back => (if self.busy { "Checking…" } else { "Check and go on" }, !self.typed.trim().is_empty()),
             Page::Key => ("Go on", !self.kept.trim().is_empty()),
@@ -666,6 +822,12 @@ impl Setup {
         let w = wide(ui, label).max(120.0);
         let b = Rect::from_min_size(pos2(r.right() - 20.0 - w, r.center().y - 17.0), vec2(w, 34.0));
         let hit = button_at(ui, t, b, label, Kind::Main, on && !self.busy).clicked();
+        if self.page == Page::Account && self.account.is_none() {
+            let w = wide(ui, "Not now");
+            if button_at(ui, t, Rect::from_min_size(pos2(b.left() - 8.0 - w, b.top()), vec2(w, 34.0)), "Not now", Kind::Link, !self.busy).clicked() {
+                return self.next();
+            }
+        }
         let back = if self.at() == 0 { "Start over" } else { "Back" };
         let bw = wide(ui, back);
         if button_at(ui, t, Rect::from_min_size(pos2(r.left() + 16.0, b.top()), vec2(bw, 34.0)), back, Kind::Link, true).clicked() {
@@ -682,6 +844,8 @@ impl Setup {
             Page::Api => self.check_api(rt, post),
             Page::Bot => self.check_bot(rt, post),
             Page::Key => self.check_key(rt, post),
+            Page::Login => self.log_in(rt, post, false),
+            Page::Account => self.sign_up(rt, post),
             _ if last => self.finish(rt, post, home),
             _ => self.next(),
         }
@@ -713,6 +877,54 @@ impl Setup {
         let mut enter = false;
         match self.page {
             Page::Hello => {}
+            Page::Login => {
+                f.title("Log in");
+                f.para("To open your shelf on this computer. The same username and password work on all your devices.");
+                let a = labelled(f, "Username", "login name", &mut self.name, Field { hint: "ann", ..Default::default() });
+                let b = labelled(f, "Password", "login password", &mut self.pass, Field { secret: true, ..Default::default() });
+                if self.fresh {
+                    if self.name.trim().is_empty() { &a } else { &b }.request_focus();
+                }
+                if a.changed() || b.changed() {
+                    self.problem = None;
+                }
+                enter = pressed(f.ui, &a) || pressed(f.ui, &b);
+                self.result(f);
+                f.fold("I forgot my password", false, |f| {
+                    f.para("Nobody can look it up. With your recovery key you can choose a new one here.");
+                    let small = |s: &str| if s.trim().is_empty() { "Username, first field above".to_string() } else { format!("For {}", s.trim()) };
+                    f.words(&small(&self.name), f.t.sub);
+                    labelled(f, "Recovery key", "login key", &mut self.typed, Field { hint: "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX", ..Default::default() });
+                    labelled(f, "New password", "login new", &mut self.pass2, Field { secret: true, ..Default::default() });
+                    let l = "Set it and log in";
+                    let on = !self.busy && !self.name.trim().is_empty() && !self.typed.trim().is_empty() && !self.pass2.is_empty();
+                    if button_at(f.ui, &f.t, Rect::from_min_size(pos2(f.x, f.y), vec2(wide(f.ui, l), 34.0)), l, Kind::Soft, on).clicked() {
+                        self.log_in(rt, post, true);
+                    }
+                    f.y += 46.0;
+                });
+            }
+            Page::Account => {
+                f.title("An account, if you like");
+                if let Some(a) = &self.account {
+                    f.point(Ic::Key, COLOURS[4], &format!("You're logged in as {}", a.name), "On another device, choose **Log in** and enter your username and password. Nothing else is needed.");
+                } else {
+                    f.para("With an account, another computer or phone only asks for a username and a password, instead of all the codes you've just entered. Everything works without one too, and you can sign up later in the settings.");
+                    let a = labelled(f, "Username", "account name", &mut self.name, Field { hint: "ann", ..Default::default() });
+                    let b = labelled(f, "Password, 10 letters or more", "account password", &mut self.pass, Field { secret: true, ..Default::default() });
+                    let bad = !self.pass2.is_empty() && !self.pass.starts_with(&self.pass2);
+                    let c = labelled(f, "The same password again", "account again", &mut self.pass2, Field { secret: true, bad, ..Default::default() });
+                    if self.fresh && self.problem.is_none() {
+                        a.request_focus();
+                    }
+                    if a.changed() || b.changed() || c.changed() {
+                        self.problem = None;
+                    }
+                    enter = pressed(f.ui, &a) || pressed(f.ui, &b) || pressed(f.ui, &c);
+                    self.result(f);
+                }
+                account_told(f);
+            }
             Page::How => {
                 f.title("How Teleshelf works");
                 f.para("Telegram lets you keep files in your own channels without a limit on how much. Teleshelf turns such a channel into a shelf that only you can open.");
@@ -1033,6 +1245,50 @@ impl Setup {
             }
         }
         enter
+    }
+}
+
+/// What an account is and isn't.
+pub fn account_told(f: &mut Flow) {
+    f.fold("What's saved, and who can read it?", false, |f| {
+        f.ask("What's saved", "The API ID and hash, the bot token, which channel it is, and the recovery key. No files, and no list of them.");
+        f.ask("Who can read it", "Only you. It's locked with your password on this computer before it's sent. The server never gets the password.");
+        f.ask("If I forget the password", "The recovery key lets you choose a new one. **If both are gone, nobody can open the files on another device,** so keep the key all the same.");
+        f.ask("What makes a good password", "It opens all your files, so don't use one you have elsewhere. A few unrelated words in a row are good.");
+    });
+}
+
+/// A field with its name above it.
+fn labelled(f: &mut Flow, name: &str, id: &str, s: &mut String, how: Field) -> egui::Response {
+    text(f.ui.painter(), pos2(f.x + 2.0, f.y + 8.0), Align2::LEFT_CENTER, name, 12.5, W::M, f.t.sub, f.w);
+    let q = field(f.ui, &f.t, Rect::from_min_size(pos2(f.x, f.y + 19.0), vec2(f.w.min(380.0), 36.0)), EId::unique(("labelled", id)), s, how);
+    named(&q, name);
+    f.y += 67.0;
+    q
+}
+
+/// Tries the bot and the channel of an account.
+async fn reach(s: &Shelf) -> Result<Reached, String> {
+    let tg = Tg::new(Creds { api_id: s.api_id, api_hash: s.api_hash.clone(), bot_token: s.bot_token.clone() }, None);
+    #[cfg(debug_assertions)]
+    if std::env::var_os("TELESHELF_PRETEND").is_some() {
+        return Ok(if s.bot_token.is_empty() { Reached::Nothing } else { Reached::All(tg, Channel { id: s.channel, title: s.title.clone() }, true) });
+    }
+    let bad = |e: Error| match e {
+        Error::Trouble(Trouble::BadBot | Trouble::BadApi) => Ok(Reached::Nothing),
+        e => Err(blame(&e)),
+    };
+    if let Err(e) = tg.connect(Patience::For(Duration::from_secs(30))).await {
+        tg.close();
+        return bad(e);
+    }
+    match look(&tg, s.channel).await {
+        Ok((c, taken)) => Ok(Reached::All(tg, c, taken)),
+        Err(Error::Trouble(Trouble::NoRights | Trouble::NoChannel)) => Ok(Reached::Bot(tg)),
+        Err(e) => {
+            tg.close();
+            bad(e)
+        }
     }
 }
 

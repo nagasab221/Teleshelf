@@ -177,6 +177,20 @@ impl Prefs {
                     let g = para(c.ui.painter(), pos2(r.left() + 16.0, c.y - 2.0), s, 12.5, W::N, t.link, r.width() - 32.0);
                     c.y += g.height() + 8.0;
                 }
+                if crate::account::there()
+                    && let Some(s) = &app.shelf
+                {
+                    c.rule();
+                    let name = s.secrets.account.as_ref().map(|a| a.name.clone());
+                    let (about, label) = match &name {
+                        Some(n) => (format!("Logged in as {n}. On another device, your username and password open this shelf."), "Manage…"),
+                        None => ("None yet. With one, another device only asks for a username and a password.".to_string(), "Sign up or log in…"),
+                    };
+                    let q = c.line("Account", &about);
+                    if c.button(q, label, Kind::Soft) {
+                        *dialog = Some(Dialog::account(name));
+                    }
+                }
                 c.rule();
                 let q = c.line("Recovery key", "Opens your files on any computer. Keep it somewhere else too.");
                 if c.button(q, "Show", Kind::Soft)
@@ -185,8 +199,9 @@ impl Prefs {
                     *dialog = Some(Dialog::Key { text: s.secrets.recovery().text() });
                 }
                 c.rule();
-                let q = c.line("Remove from this PC", "Your files stay in the channel.");
-                if c.button(q, "Remove…", Kind::Danger) {
+                let user = app.shelf.as_ref().is_some_and(|s| s.secrets.account.is_some());
+                let q = c.line(if user { "Log out on this PC" } else { "Remove from this PC" }, if user { "Takes the shelf off it. Your files stay in the channel." } else { "Your files stay in the channel." });
+                if c.button(q, if user { "Log out…" } else { "Remove…" }, Kind::Danger) {
                     *dialog = Some(Dialog::Leave);
                 }
             }

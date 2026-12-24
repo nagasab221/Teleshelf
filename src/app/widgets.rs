@@ -134,7 +134,8 @@ pub fn field(ui: &mut Ui, t: &Th, rect: Rect, id: Id, s: &mut String, f: Field) 
         }
     }
     // Beside the words is in the field, too.
-    let all = ui.interact(rect, id.with("all"), Sense::click());
+    // Not a stop of its own for the Tab key.
+    let all = ui.interact(rect, id.with("all"), Sense::CLICK);
     if all.clicked() {
         r.request_focus();
     }
