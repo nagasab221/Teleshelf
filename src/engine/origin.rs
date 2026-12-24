@@ -51,6 +51,33 @@ impl Engine {
         self.near.lock().contains(&sid)
     }
 
+    /// The folder on this computer that a folder on the shelf was copied from,
+    /// going by the files in it. Looks at the disk.
+    pub fn place_of(&self, folder: Id) -> Option<PathBuf> {
+        let st = self.st.lock();
+        let deep = st.index.chain(folder).len();
+        let name = &st.index.get(folder)?.name;
+        let files = st.index.below(folder).into_iter().filter_map(|id| st.index.get(id)).filter(|i| !i.is_dir());
+        for i in files.take(200) {
+            let path = match st.here.get(&i.id).and_then(|h| h.pending.as_ref()).map(|p| &p.source) {
+                Some(Source::File { path, .. }) => Some(path.clone()),
+                _ => i.content.as_ref().and_then(|c| st.index.origin(c.sid)).map(|o| o.0),
+            };
+            let Some(path) = path else { continue };
+            let mut at = path.as_path();
+            // Up as many as it lies below, if they're called the same.
+            let same = st.index.chain(i.id)[deep..].iter().rev().all(|x| {
+                let same = at.file_name().is_some_and(|n| n.to_string_lossy() == x.name);
+                at = at.parent().unwrap_or(at);
+                same
+            });
+            if same && at.file_name().is_some_and(|n| n.to_string_lossy() == *name) && at.is_dir() {
+                return Some(at.into());
+            }
+        }
+        None
+    }
+
     /// Goes through all of them once, and looks for those that went up before
     /// this was kept track of: beside others whose place is known.
     pub(super) fn find_origins(&self) {

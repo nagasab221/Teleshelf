@@ -541,8 +541,11 @@ async fn damaged_parts_are_never_handed_out() {
     let id = a.e.look(|ix| ix.find("x")).unwrap();
     let c = a.e.content(id).unwrap();
     let doc = w.fake.doc_path(c.parts[0].msg);
-    let f = std::fs::File::options().write(true).open(&doc).unwrap();
-    f.write_all_at(&[0], 600_000).unwrap();
+    let f = std::fs::File::options().read(true).write(true).open(&doc).unwrap();
+    // Turned round, as any fixed value may be the one that's there already.
+    let mut b = [0];
+    f.read_exact_at(&mut b, 600_000).unwrap();
+    f.write_all_at(&[!b[0]], 600_000).unwrap();
     assert!(a.e.read(id, 0, 100, Duration::from_secs(1)).await.is_ok());
     assert!(a.e.read(id, BLOCK_PLAIN as u64, 100, Duration::from_secs(1)).await.is_err());
     a.e.save_copies(&[id], w.files.path());
@@ -666,10 +669,10 @@ async fn a_backed_up_folder_stays_up_to_date() {
     let posted = w.fake.ids().len();
 
     put("fresh.bin", b"being written", 0);
-    pc.e.add_backup(&root).unwrap();
-    assert!(pc.e.add_backup(&root).is_err(), "twice");
-    assert!(pc.e.add_backup(&root.join("a")).is_err(), "inside");
-    assert!(pc.e.add_backup(Path::new("/")).is_err());
+    pc.e.add_backup(&root, None).unwrap();
+    assert!(pc.e.add_backup(&root, None).is_err(), "twice");
+    assert!(pc.e.add_backup(&root.join("a"), None).is_err(), "inside");
+    assert!(pc.e.add_backup(Path::new("/"), None).is_err());
     let look = async |pc: &Pc| {
         let e = pc.e.clone();
         tokio::task::spawn_blocking(move || e.look_at_backups()).await.unwrap()
@@ -975,4 +978,36 @@ async fn originals_are_used_as_long_as_they_are_the_same() {
     until("it goes up", || a.e.transfers().iter().all(|t| t.name != "late")).await;
     a.e.find_origins();
     assert_eq!(a.e.st.lock().index.origin(sid).map(|o| o.0), Some(all[3].0.clone()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copied_folder_can_be_kept_synced() {
+    let w = world();
+    let a = pc(&w.fake, &w.key);
+    let old = |p: &Path| std::fs::File::options().write(true).open(p).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(60)).unwrap();
+    for n in 0..3 {
+        old(&w.file(&format!("Study/A1/f{n}"), 5000 + n).0);
+    }
+    let root = w.files.path().join("Study");
+    let within = a.e.new_folder(Id::ROOT, "School").unwrap();
+    a.e.add_paths(within, vec![root.clone()]);
+    until("the note", || a.e.note.lock().is_some()).await;
+    // It says that it's a copy, and of what.
+    let (study, from) = a.e.note().unwrap().copied.unwrap();
+    assert_eq!((from, a.e.look(|ix| ix.path(study))), (root.clone(), "School/Study".into()));
+    assert_eq!(a.e.place_of(study), Some(root.clone()));
+    a.all_up().await;
+    assert_eq!(a.e.place_of(study), Some(root.clone()));
+    let up = w.fake.count();
+
+    // What's new later stays here, until it's synced: into the same folder.
+    old(&w.file("Study/A1/new", 700).0);
+    a.e.look_at_backups();
+    assert_eq!(a.e.transfers().len(), 0);
+    a.e.add_backup(&root, Some(study)).unwrap();
+    assert!(a.e.is_synced(&root.join("A1")) && a.e.add_backup(w.files.path().join("Study").parent().unwrap(), Some(study)).is_err());
+    until("the new one", || a.e.look(|ix| ix.find("School/Study/A1/new").is_some())).await;
+    a.all_up().await;
+    assert_eq!(w.fake.count(), up + 1);
+    assert_eq!(a.paths().len(), 7);
 }

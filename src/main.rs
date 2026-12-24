@@ -8,9 +8,9 @@ use teleshelf::single::{Wish, claim};
 const HELP: &str = "Teleshelf: encrypted files in your own private Telegram channel
 
 teleshelf               open the window
-teleshelf FILE…         put files or folders on the shelf
-teleshelf --backup FOLDER…
-                        keep folders on the shelf: what changes in them goes up
+teleshelf FILE…         copy files or folders to the shelf, once
+teleshelf --sync FOLDER…
+                        keep folders synced: what changes in them goes up
 teleshelf --hidden      start with the icon in the panel only
 teleshelf --quit        quit the one that's running
 
@@ -25,7 +25,7 @@ fn main() -> ExitCode {
     for a in std::env::args_os().skip(1) {
         match a.to_str() {
             Some("--hidden") => hidden = true,
-            Some("--backup") => backup = true,
+            Some("--sync" | "--backup") => backup = true,
             Some("--quit") => wish = Wish::Quit,
             Some("--help" | "-h") => {
                 println!("{HELP}");

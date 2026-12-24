@@ -150,7 +150,8 @@ impl App {
                 let typing = window.as_ref().is_some_and(|c| c.egui_wants_keyboard_input());
                 let opening = self.shelf.as_ref().is_some_and(|s| !s.coming.is_empty());
                 // With a passcode, nothing would go on until it's entered.
-                if !busy && !typing && !opening && !self.has_passcode() {
+                let playing = self.music.as_ref().is_some_and(super::music::Music::is_playing);
+                if !busy && !typing && !opening && !playing && !self.has_passcode() {
                     self.start_again();
                 }
             }

@@ -1217,7 +1217,7 @@ impl Setup {
                         }
                         rule(f);
                     }
-                    let y = line(f, "Right-click menu in Dolphin", "Adds \"Back up this folder\", which keeps a folder on the shelf and sends what changes in it, and \"Send to Teleshelf\" for single files.", 60.0);
+                    let y = line(f, "Right-click menu in Dolphin", "Adds “Copy to Teleshelf once” for files and folders, and “Keep synced with Teleshelf” for folders whose changes should go up too.", 60.0);
                     switch_at(f.ui, &t, pos2(right, y), "Right-click menu in Dolphin", &mut self.menu);
                     rule(f);
                     let free = crate::engine::free_at(&self.folder).map(|n| format!(" {} are free now.", super::show::size(n))).unwrap_or_default();

@@ -240,7 +240,10 @@ pub fn daily(f: &mut Flow) {
         f.point(Ic::Home, COLOURS[0], "The folder on your computer", "**~/Teleshelf** is the same shelf. Open, save and edit files there with any program, and the changes go up by themselves.");
     }
     f.point(Ic::Eye, COLOURS[4], "Opening and choosing", "A click opens. To choose something instead, point at it and click the small **box**. Then every click chooses, until you press **Esc**. Under Photos and Videos, the box beside a month takes all of it. **Ctrl** and **Shift** work too.");
-    f.point(Ic::Copy, COLOURS[4], "Backing up a folder", "Right-click a folder in Dolphin and choose **Back up this folder**, or add it under **Backups** in the settings. What's new or changed in it goes up by itself while Teleshelf runs. Deleting a file on the computer doesn't delete it from the shelf.");
+    f.point(Ic::Copy, COLOURS[7], "Copied once", "Whatever you drop here, or send with **Copy to Teleshelf once** in Dolphin, goes up as it is now. If you change it on your computer later, that stays there.");
+    f.point(Ic::Sync, COLOURS[2], "Kept synced", "With **Keep synced with Teleshelf** in Dolphin, or **Sync from this PC** in a folder's menu, what's new or changed in the folder goes up by itself. It has a green sign. Deleting on one side doesn't delete on the other.");
+    f.point(Ic::Music, COLOURS[6], "Music", "A click plays a track, and those after it. The bar at the bottom has the speed, too, for lessons and recordings. **Space** pauses.");
+    f.point(Ic::Sort, COLOURS[5], "Sorting", "The button at the top sorts by name, date or size. Each folder remembers it.");
     f.point(Ic::Screen, COLOURS[3], "Without a connection", "Right-click a file or folder and choose **Keep on this PC** to always have it here. **Free up space here** does the opposite: it stays in the channel only.");
     f.point(Ic::Trash, COLOURS[1], "Deleting", "Deleted files wait in the trash, where you can put them back. After 30 days they leave the channel too. You can change that in the settings.");
     f.point(Ic::Photo, COLOURS[2], "Photos and videos", "They're all together under **Photos** and **Videos**, with favourites and albums, and the calendar at the top goes to a month. Videos play right here. For large ones a small 720p version is made, which starts at once on any line; **Original** switches to the full one.");

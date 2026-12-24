@@ -35,12 +35,15 @@ It takes about ten minutes. Each entry is checked at once.
 
 ## Every day
 
-- **Add files:** drop them on the window, copy them into `~/Teleshelf`, or right-click in Dolphin and choose *Send to Teleshelf*.
+- **Add files:** drop them on the window, copy them into `~/Teleshelf`, or right-click in Dolphin and choose *Copy to Teleshelf once*.
 - **A click opens.** To choose files instead, point at one and click the small box; then every click chooses, until you press Esc.
 - **One tick:** the file is only on this computer. **Two ticks:** it's in the channel.
 - **Free up space here** removes the copy on this computer, **Keep on this PC** always keeps one.
 - **Deleted files** wait in the trash for 30 days.
-- **Back up a folder:** right-click it in Dolphin and choose *Back up this folder with Teleshelf*, or add it under *Backups* in the settings. New and changed files in it go up by themselves while Teleshelf runs. Deleting a file on the computer doesn't delete it from the shelf. Links and unfinished downloads are left out.
+- **Copied once, or kept synced:** what you drop on the window, or send with *Copy to Teleshelf once* in Dolphin, goes up as it is at that moment. With *Keep synced with Teleshelf*, or *Sync from this PC* in a folder's menu, new and changed files in that folder go up by themselves while Teleshelf runs. Synced folders have a green sign, and are listed under *Synced folders* in the settings. It goes one way: deleting on one side doesn't delete on the other, and changes on the shelf don't come back. Links and unfinished downloads are left out.
+- **Music and recordings** play in the window, one after the other, with a bar at the bottom: previous, next, speed, volume. Space pauses.
+- **PDFs** show their first page (needs `pdftoppm`, from poppler).
+- **Sorting:** the button at the top sorts by name, date or size, and each folder remembers it.
 - The folder and the right-click menu can be switched off, in the setup and in the settings.
 - **Looks:** under *Appearance* in the settings: two layouts, *Chat* (like Telegram) or *Cloud* (a column of folders, and files as cards), six themes, accent colours, and a background of your own.
 - **Two bars** at the bottom left show the file that's moving and everything together, with the speed and the time left. You can quit at any time: an upload goes on where it was.

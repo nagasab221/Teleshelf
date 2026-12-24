@@ -226,3 +226,32 @@ pub fn slide(ui: &Ui, t: &Th, b: Rect, name: &str, now: &mut f32) -> (bool, bool
     named(&q, name);
     (moved, q.drag_stopped() || q.clicked())
 }
+
+/// A line in a menu of choices: ticked, or with an arrow that says which way.
+pub fn choice(ui: &mut Ui, t: &Th, label: &str, on: bool, way: Option<Ic>, w: f32) -> bool {
+    let (r, q) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
+    named(&q, label);
+    if q.hovered() || q.has_focus() {
+        ui.painter().rect_filled(r, 6.0, t.ink.gamma_multiply(0.08));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let c = if on { t.link } else { t.ink };
+    text(ui.painter(), pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, label, 13.0, if on { W::M } else { W::N }, c, w - 40.0);
+    if on {
+        let at = pos2(r.right() - 16.0, r.center().y);
+        match way {
+            Some(i) => icon(ui.painter(), i, at, 14.0, c),
+            None => super::files::check(ui.painter(), at, 6.0, c),
+        }
+    }
+    q.clicked()
+}
+
+/// On a folder's badge: what changes in it on this computer goes up.
+pub fn sync_mark(p: &egui::Painter, center: egui::Pos2, size: f32, under: Color32) {
+    let r = (size * 0.22).max(5.5);
+    let c = center + vec2(size * 0.37, size * 0.34);
+    p.circle_filled(c, r + 1.5, under);
+    p.circle_filled(c, r, COLOURS[2]);
+    icon_w(p, Ic::Sync, c, r * 1.6, 2.6, Th::ON);
+}

@@ -47,14 +47,25 @@ impl Engine {
         let e = self.arc();
         self.rt.spawn_blocking(move || {
             let mut n = Added::default();
+            // One folder: it should be plain that this happens once.
+            let copied = if let [p] = &paths[..] { Some(p.clone()).filter(|p| p.is_dir() && !e.is_synced(p)) } else { None };
             for p in paths {
                 e.add(parent, &p, &mut n);
             }
+            let copied = copied.and_then(|p| {
+                let name = clean_name(&p.file_name()?.to_string_lossy())?;
+                Some((e.look(|ix| ix.child(parent, &name).filter(|i| i.is_dir()).map(|i| i.id))?, p))
+            });
             let skipped = n.bad;
             e.go_up.notify_waiters();
             e.go_up.notify_one();
             if skipped > 0 {
                 e.say(format!("{skipped} {} couldn't be read and {} left out.", if skipped == 1 { "file" } else { "files" }, if skipped == 1 { "was" } else { "were" }));
+            } else if let Some((id, path)) = copied.filter(|_| n.new + n.same > 0) {
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let text = if n.new == 0 { format!("All of {name} is on the shelf already. It isn't synced.") } else { format!("Copying {name} once. Later changes in it won't go up.") };
+                *e.note.lock() = Some(Note { text, copied: Some((id, path)) });
+                e.tell();
             } else if n.same > 0 {
                 let files = |n: u32| if n == 1 { "1 file".to_string() } else { format!("{n} files") };
                 e.say(match n.new {

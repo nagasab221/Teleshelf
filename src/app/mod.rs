@@ -11,6 +11,7 @@ mod files;
 mod frame;
 mod guide;
 mod lock;
+mod music;
 mod looks;
 mod pictures;
 mod prefs;
@@ -63,6 +64,9 @@ pub enum Msg {
     SaveTo(PathBuf, Vec<Id>),
     Folder(PathBuf),
     Backup(PathBuf),
+    /// To ask whether a folder on the shelf should be synced from now on, and
+    /// with which one here.
+    SyncFrom(Id, Option<PathBuf>),
     Setup(setup::News),
     Viewed(Id, Option<egui::ColorImage>),
     Checked(Result<Vec<Id>, String>),
@@ -173,6 +177,7 @@ pub struct App {
     shared: Option<crate::home::Shared>,
     share_at: Option<Instant>,
     renew: renew::Renew,
+    music: Option<music::Music>,
     /// A setting is being changed, with the button still held.
     unsaved: bool,
     #[cfg(target_os = "linux")]
@@ -187,6 +192,8 @@ struct Toast {
     until: Instant,
     /// What "Undo" brings back from the trash.
     undo: Vec<Id>,
+    /// What "Keep synced" is about: a folder on the shelf, and where it's from.
+    copied: Option<(Id, PathBuf)>,
 }
 
 /// Runs until it's quit. `hidden` starts with the tray icon only.
@@ -219,6 +226,7 @@ pub fn run(home: Home, rt: &tokio::runtime::Runtime, door: Door, wish: Wish, hid
         shared: None,
         share_at: None,
         renew: Default::default(),
+        music: None,
         unsaved: false,
         #[cfg(target_os = "linux")]
         dnd: None,
@@ -447,6 +455,7 @@ impl App {
     }
 
     fn shut_down(&mut self, rt: &tokio::runtime::Runtime) {
+        self.music = None;
         crate::single::closing();
         // Everything is on the disk at all times, so whatever hangs in here
         // may be cut off.
@@ -482,7 +491,7 @@ impl App {
     }
 
     fn say(&mut self, text: impl Into<String>) {
-        self.toast = Some(Toast { text: text.into(), until: Instant::now() + Duration::from_secs(5), undo: vec![] });
+        self.toast = Some(Toast { text: text.into(), until: Instant::now() + Duration::from_secs(5), undo: vec![], copied: None });
     }
 
     // ---- the shelf ----
@@ -696,7 +705,7 @@ impl App {
         let (e, post) = (s.engine.clone(), self.post.clone());
         self.rt.spawn_blocking(move || {
             for p in l {
-                if let Err(why) = e.add_backup(&p) {
+                if let Err(why) = e.add_backup(&p, None) {
                     post.send(Msg::Say(why));
                 }
             }
@@ -720,6 +729,13 @@ impl App {
             Msg::Wish(Wish::Add(l)) => self.take_in(l),
             Msg::Wish(Wish::Backup(l)) => self.back_up(l),
             Msg::Backup(p) => self.back_up(vec![p]),
+            Msg::SyncFrom(id, path) => {
+                if let (Screen::Main(f), None, Some(s)) = (&mut self.screen, &self.lock, &self.shelf)
+                    && let Some(name) = s.engine.look(|ix| ix.get(id).map(|i| i.name.clone()))
+                {
+                    f.dialog = Some(dialogs::Dialog::Sync { id, name, path });
+                }
+            }
             Msg::Opened(Ok(Some(o))) => self.enter(o),
             // Set up once, but the secrets are gone: like on a new computer.
             Msg::Opened(Ok(None)) => {
@@ -911,6 +927,7 @@ impl App {
 
     /// Goes on with the spare channel, as the main one is lost.
     fn move_to_spare(&mut self) {
+        self.music = None;
         let Some(mut s) = self.shelf.take() else { return };
         self.screen = Screen::Opening;
         self.share_at = None;
@@ -942,6 +959,7 @@ impl App {
 
     /// Takes the shelf off this computer.
     fn leave(&mut self) {
+        self.music = None;
         let Some(mut s) = self.shelf.take() else { return };
         self.screen = Screen::Opening;
         let (home, post) = (self.home.clone(), self.post.clone());
@@ -1023,8 +1041,11 @@ impl App {
             g.rest(&ctx);
         }
         if let Some(n) = self.shelf.as_ref().and_then(|s| s.engine.note()) {
-            self.shelf.as_ref().expect("just seen").engine.clear_note();
-            self.say(n);
+            self.say(n.text);
+            if let (Some(c), Some(x)) = (n.copied, &mut self.toast) {
+                x.copied = Some(c);
+                x.until = Instant::now() + Duration::from_secs(14);
+            }
         }
 
         let all = ui.max_rect();
@@ -1043,6 +1064,8 @@ impl App {
         } else {
             self.draw_screen(ui, full);
         }
+        // Above the bar with the music.
+        let full = if self.music.is_some() && self.lock.is_none() { full.with_max_y(full.bottom() - music::TALL) } else { full };
         let up = if self.lock.is_none() { self.draw_coming(ui, full) } else { 0.0 };
         self.draw_toast(ui, full.with_max_y(full.bottom() - up));
         frame::pointer(&ctx, edge);
@@ -1103,22 +1126,26 @@ impl App {
             return;
         }
         ui.ctx().request_repaint_after(x.until - Instant::now());
-        let (words, undo) = (x.text.clone(), x.undo.clone());
+        let (words, undo, copied) = (x.text.clone(), x.undo.clone(), x.copied.clone());
+        let label = if copied.is_some() { "Keep synced…" } else { "Undo" };
         let t = self.t;
         let mut done = false;
         egui::Area::new(EId::unique("toast")).order(Order::Tooltip).fixed_pos(pos2(0.0, 0.0)).show(ui.ctx(), |ui| {
             let g = theme::line(ui.painter(), &words, 13.0, theme::W::N, t.ink, (full.width() - 180.0).min(620.0));
-            let extra = if undo.is_empty() { 0.0 } else { 62.0 };
+            let more = !undo.is_empty() || copied.is_some();
+            let extra = if more { widgets::wide(ui, label) + 4.0 } else { 0.0 };
             let r = Rect::from_center_size(pos2(full.center().x, full.bottom() - 84.0), vec2(g.size().x + 32.0 + extra, 38.0));
             ui.painter().add(egui::Shadow { offset: [0, 3], blur: 16, spread: 0, color: egui::Color32::from_black_alpha(90) }.as_shape(r, 11));
             ui.painter().rect(r, 11.0, t.menu, egui::Stroke::new(1.0, t.line), egui::StrokeKind::Inside);
             theme::text(ui.painter(), pos2(r.left() + 16.0, r.center().y), Align2::LEFT_CENTER, &words, 13.0, theme::W::N, t.ink, g.size().x + 1.0);
-            if !undo.is_empty() && widgets::button_at(ui, &t, Rect::from_min_max(pos2(r.right() - 64.0, r.top() + 5.0), pos2(r.right() - 6.0, r.bottom() - 5.0)), "Undo", widgets::Kind::Link, true).clicked() {
+            if more && widgets::button_at(ui, &t, Rect::from_min_max(pos2(r.right() - extra - 2.0, r.top() + 5.0), pos2(r.right() - 6.0, r.bottom() - 5.0)), label, widgets::Kind::Link, true).clicked() {
                 done = true;
             }
         });
         if done {
-            if let Some(s) = &self.shelf {
+            if let Some((id, path)) = copied {
+                self.got(Msg::SyncFrom(id, Some(path)));
+            } else if let Some(s) = &self.shelf {
                 s.engine.restore_items(&undo);
             }
             self.toast = None;

@@ -48,13 +48,19 @@ impl Gfx {
 }
 
 /// A file on the shelf, read piece by piece as mpv asks for it.
-struct FromShelf {
+pub(super) struct FromShelf {
     e: Arc<Engine>,
     rt: tokio::runtime::Handle,
     id: Id,
     size: u64,
     stop: AtomicBool,
     stopped: tokio::sync::Notify,
+}
+
+impl FromShelf {
+    pub(super) fn new(e: &Arc<Engine>, rt: &tokio::runtime::Handle, id: Id) -> Arc<FromShelf> {
+        Arc::new(FromShelf { e: e.clone(), rt: rt.clone(), id, size: e.size(id), stop: AtomicBool::new(false), stopped: Default::default() })
+    }
 }
 
 impl Feed for FromShelf {
@@ -121,8 +127,11 @@ impl Drop for Film {
 
 impl Film {
     pub fn new(app: &mut App, e: &Arc<Engine>, ctx: &egui::Context, id: Id, start: f64) -> Result<Film, &'static str> {
-        let size = e.size(id);
-        let feed = Arc::new(FromShelf { e: e.clone(), rt: app.rt.clone(), id, size, stop: AtomicBool::new(false), stopped: Default::default() });
+        // One sound at a time.
+        if let Some(m) = &app.music {
+            m.pause(true);
+        }
+        let feed = FromShelf::new(e, &app.rt, id);
         let g = app.gfx.as_mut().ok_or("There's nothing to draw a video with here.")?;
         if g.cinema.is_none() {
             let c = ctx.clone();

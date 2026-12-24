@@ -295,7 +295,7 @@ impl Engine {
         if let Ok(b) = std::fs::read(&path) {
             return Some(b);
         }
-        let Preview { at, len } = c.preview?;
+        let Some(Preview { at, len }) = c.preview else { return self.own_thumb(id, &c).await };
         let msg = c.parts.first()?.msg;
         self.joined(Patience::For(Duration::from_secs(60))).await.ok()?;
         let _p = self.slow.acquire().await.ok()?;
@@ -314,6 +314,31 @@ impl Engine {
         let b = crypto::open(&c.key, b"preview", &sealed).ok()?;
         let _ = std::fs::write(path, &b);
         Some(b)
+    }
+
+    /// Files that went up before their kind had previews get one here, if the
+    /// file is on this computer.
+    async fn own_thumb(&self, id: Id, c: &Content) -> Option<Vec<u8>> {
+        let name = self.look(|ix| ix.get(id).map(|i| i.name.clone()))?;
+        if !crate::media::has_pages(&name) || self.no_thumb.lock().contains(&c.sid) {
+            return None;
+        }
+        let from = match self.cache.peek(c.sid, c.size).filter(|b| b.is_whole()) {
+            Some(_) => self.cache.path(c.sid),
+            None => self.origin(c)?,
+        };
+        let _one = self.drawing.acquire().await.ok()?;
+        let b = tokio::task::spawn_blocking(move || crate::media::look(&from, &name).0).await.ok()?;
+        match &b {
+            Some(b) => {
+                let _ = std::fs::write(self.thumb_path(c.sid), b);
+            }
+            // Once is enough.
+            None => {
+                self.no_thumb.lock().insert(c.sid);
+            }
+        }
+        b
     }
 
     // ---- whole files ----

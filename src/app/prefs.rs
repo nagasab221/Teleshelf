@@ -48,7 +48,7 @@ impl At {
             At::Twins => "Duplicates",
             At::Speed => "Speed",
             At::Folder => "Folder on this PC",
-            At::Backups => "Backups",
+            At::Backups => "Synced folders",
             At::Spare => "Spare channel",
             At::Repair => "Check and repair",
         }
@@ -417,7 +417,7 @@ impl Prefs {
                 self.at = At::Folder;
             }
             let n = e.backups().len();
-            if p.row(Ic::Retry, 2, "Backups", &if n == 0 { "None".into() } else { show::count(n, "folder", "folders") }) {
+            if p.row(Ic::Sync, 2, "Synced folders", &if n == 0 { "None".into() } else { show::count(n, "folder", "folders") }) {
                 self.at = At::Backups;
             }
         });
@@ -870,25 +870,25 @@ impl Prefs {
                 text(p.ui.painter(), pos2(r.left() + WORDS, r.center().y + 9.0), Align2::LEFT_CENTER, &about, 12.5, W::N, if b.problem.is_some() { t.warn } else { t.sub }, w);
                 if p.button(r, "Stop", Kind::Soft) {
                     e.stop_backup(&b.path);
-                    app.say(format!("{} isn't backed up any more. What's on the shelf stays there.", b.path.file_name().unwrap_or_default().to_string_lossy()));
+                    app.say(format!("{} isn't synced any more. What's on the shelf stays there.", b.path.file_name().unwrap_or_default().to_string_lossy()));
                 }
             }
             if p.act(Ic::Plus, "Add a folder…", false) {
                 let post = app.post.clone();
                 app.rt.spawn(async move {
-                    if let Some(f) = rfd::AsyncFileDialog::new().set_title("Which folder should be backed up?").pick_folder().await {
+                    if let Some(f) = rfd::AsyncFileDialog::new().set_title("Which folder should be kept synced?").pick_folder().await {
                         post.send(Msg::Backup(f.path().into()));
                     }
                 });
             }
         });
-        p.note("What's new or changed in these folders goes up by itself. Files you delete on this PC stay on the shelf.");
+        p.note("What's new or changed in these folders goes up by itself. Files you delete on this PC stay on the shelf. Everything else you add is copied once.");
         p.card(|p| {
             if p.switch(None, "Right-click menu in Dolphin", &mut app.set.menu) {
                 app.home.set_menu(app.set.menu);
             }
         });
-        p.note("\"Back up this folder\" for folders, and \"Send to Teleshelf\" for everything.");
+        p.note(&format!("“{}”: files or folders go up as they are now. “{}”: a folder goes up, and later whatever changes in it.", crate::home::ONCE, crate::home::SYNCED));
     }
 
     fn spare(&mut self, app: &mut App, e: &Arc<Engine>, p: &mut Pane, a: &mut Around) {

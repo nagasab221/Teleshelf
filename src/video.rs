@@ -217,6 +217,25 @@ struct Shared {
 }
 
 impl Shared {
+    fn new(changed: impl Fn() + Send + Sync + 'static) -> Arc<Shared> {
+        Arc::new(Shared { state: Default::default(), say: Default::default(), film: Default::default(), handle: AtomicPtr::new(null_mut()), use_: Mutex::new(()), changed: Box::new(changed) })
+    }
+
+    fn play(self: &Arc<Self>, feed: Arc<dyn Feed>, start: f64, volume: f64, muted: bool) -> Player {
+        let mut f = self.film.lock();
+        if let Some(old) = f.1.replace(feed) {
+            old.cancel();
+        }
+        f.0 += 1;
+        let no = f.0;
+        drop(f);
+        *self.state.lock() = State { volume, muted, ..Default::default() };
+        self.say(Say::Set(c"volume", format!("{volume:.0}")));
+        self.say(Say::Set(c"mute", yes(muted)));
+        self.say(Say::Play(no, start));
+        Player { sh: self.clone(), no }
+    }
+
     fn say(&self, s: Say) {
         self.say.lock().push_back(s);
         let _use = self.use_.lock();
@@ -242,29 +261,18 @@ impl Cinema {
     /// to show. It mustn't call back into the player.
     pub fn new(gl: Arc<glow::Context>, changed: impl Fn() + Send + Sync + 'static) -> Result<Cinema, &'static str> {
         api()?;
-        let sh = Arc::new(Shared { state: Default::default(), say: Default::default(), film: Default::default(), handle: AtomicPtr::new(null_mut()), use_: Mutex::new(()), changed: Box::new(changed) });
+        let sh = Shared::new(changed);
         // The one connector that suits this card: trying all takes long.
         // SAFETY: asks for a text.
         let maker = unsafe { gl.get_parameter_string(glow::VENDOR) }.to_lowercase();
         let connector = if cfg!(not(target_os = "linux")) { c"auto" } else if maker.contains("nvidia") { c"cuda" } else { c"vaapi" };
         let s = sh.clone();
-        std::thread::Builder::new().name("mpv".into()).spawn(move || run(&s, connector)).map_err(|_| "Playing couldn't be started.")?;
+        std::thread::Builder::new().name("mpv".into()).spawn(move || run(&s, Some(connector))).map_err(|_| "Playing couldn't be started.")?;
         Ok(Cinema { sh, gl, screen: None })
     }
 
     pub fn play(&self, feed: Arc<dyn Feed>, start: f64, volume: f64, muted: bool) -> Player {
-        let mut f = self.sh.film.lock();
-        if let Some(old) = f.1.replace(feed) {
-            old.cancel();
-        }
-        f.0 += 1;
-        let no = f.0;
-        drop(f);
-        *self.sh.state.lock() = State { volume, muted, ..Default::default() };
-        self.sh.say(Say::Set(c"volume", format!("{volume:.0}")));
-        self.sh.say(Say::Set(c"mute", yes(muted)));
-        self.sh.say(Say::Play(no, start));
-        Player { sh: self.sh.clone(), no }
+        self.sh.play(feed, start, volume, muted)
     }
 
     /// Whether the graphics card is ready. Until then the first [`draw`]
@@ -313,7 +321,35 @@ impl Drop for Cinema {
     }
 }
 
-/// One film. It stops when this is dropped.
+/// An engine that only makes sound. It needs no window, and goes on without
+/// one.
+pub struct Sounds(Arc<Shared>);
+
+impl Sounds {
+    /// As with [`Cinema::new`].
+    pub fn new(changed: impl Fn() + Send + Sync + 'static) -> Result<Sounds, &'static str> {
+        api()?;
+        let sh = Shared::new(changed);
+        let s = sh.clone();
+        std::thread::Builder::new().name("mpv sound".into()).spawn(move || run(&s, None)).map_err(|_| "Playing couldn't be started.")?;
+        Ok(Sounds(sh))
+    }
+    pub fn play(&self, feed: Arc<dyn Feed>, volume: f64, muted: bool, speed: f64) -> Player {
+        self.0.say(Say::Set(c"speed", format!("{speed:.2}")));
+        self.0.play(feed, 0.0, volume, muted)
+    }
+}
+
+impl Drop for Sounds {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.film.lock().1.take() {
+            f.cancel();
+        }
+        self.0.say(Say::Quit);
+    }
+}
+
+/// One film, or one track. It stops when this is dropped.
 pub struct Player {
     sh: Arc<Shared>,
     no: u64,
@@ -339,6 +375,10 @@ impl Player {
     pub fn volume(&self, v: f64) {
         self.sh.state.lock().volume = v;
         self.sh.say(Say::Set(c"volume", format!("{v:.0}")));
+    }
+    /// 1 is as it was made. Voices keep their pitch.
+    pub fn speed(&self, v: f64) {
+        self.sh.say(Say::Set(c"speed", format!("{v:.2}")));
     }
     pub fn mute(&self, on: bool) {
         self.sh.state.lock().muted = on;
@@ -415,8 +455,9 @@ const WATCHED: &[(&CStr, c_int)] = &[
     (c"current-ao", raw::STRING),
 ];
 
-/// The thread that talks to mpv, from beginning to end.
-fn run(sh: &Arc<Shared>, connector: &CStr) {
+/// The thread that talks to mpv, from beginning to end. Without a connector
+/// for pictures it's only for sound.
+fn run(sh: &Arc<Shared>, connector: Option<&CStr>) {
     let Ok(a) = api() else { return };
     let fail = |s: String| {
         sh.state.lock().problem = Some(s);
@@ -428,7 +469,11 @@ fn run(sh: &Arc<Shared>, connector: &CStr) {
         return fail("mpv couldn't be started.".into());
     }
     let ok = (|| {
-        for (k, v) in BARE.iter().chain(&[(c"gpu-hwdec-interop", connector)]) {
+        let more: &[(&CStr, &CStr)] = match connector {
+            Some(c) => &[(c"gpu-hwdec-interop", c)],
+            None => &[(c"vo", c"null"), (c"vid", c"no"), (c"audio-display", c"no")],
+        };
+        for (k, v) in BARE.iter().chain(more) {
             // SAFETY: as above.
             let r = unsafe { (a.set_option_string)(h, k.as_ptr(), v.as_ptr()) };
             if r < 0 && !PERHAPS.contains(k) {
@@ -450,7 +495,7 @@ fn run(sh: &Arc<Shared>, connector: &CStr) {
         Ok(()) => {
             sh.handle.store(h, SeqCst);
             (sh.changed)();
-            talk(a, sh, h);
+            talk(a, sh, h, connector.is_none());
         }
         Err(e) => fail(e),
     }
@@ -463,14 +508,14 @@ fn run(sh: &Arc<Shared>, connector: &CStr) {
     unsafe { (a.terminate_destroy)(h) }
 }
 
-fn talk(a: &Api, sh: &Arc<Shared>, h: *mut Handle) {
+fn talk(a: &Api, sh: &Arc<Shared>, h: *mut Handle, only_sound: bool) {
     // Why it went wrong is only in what it logs.
     let mut last_error = String::new();
     let (mut starved, mut seeking) = (false, false);
     // Until the new film begins, whatever is heard is about the old one.
     let mut old = true;
     // Films wait until there's a screen, which says so with an empty command.
-    let (mut screen, mut waits) = (false, None);
+    let (mut screen, mut waits) = (only_sound, None);
     loop {
         loop {
             let next = sh.say.lock().pop_front();
@@ -529,7 +574,7 @@ fn talk(a: &Api, sh: &Arc<Shared>, h: *mut Handle) {
                 let x = unsafe { &*e.data.cast::<raw::EndFile>() };
                 if x.reason == 4 {
                     let why = told(a, x.error);
-                    st.problem = Some(if last_error.is_empty() { format!("This video can't be played: {why}.") } else { format!("This video can't be played: {why}. {last_error}") });
+                    st.problem = Some(if last_error.is_empty() { format!("This can't be played: {why}.") } else { format!("This can't be played: {why}. {last_error}") });
                 }
             }
             raw::PROPERTY if !e.data.is_null() => {

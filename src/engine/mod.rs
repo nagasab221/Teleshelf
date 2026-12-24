@@ -253,6 +253,10 @@ pub struct Engine {
     asking: Mutex<HashMap<(Id, u64), Arc<tokio::sync::Mutex<()>>>>,
     /// What has its original on this computer, as far as we know.
     near: Mutex<std::collections::HashSet<Id>>,
+    /// Those that a preview can't be made of.
+    no_thumb: Mutex<std::collections::HashSet<Id>>,
+    /// So many previews are made at once for files that are up already.
+    drawing: Semaphore,
     up_rate: Throttle,
     down_rate: Throttle,
     pub up: Meter,
@@ -269,7 +273,7 @@ pub struct Engine {
     /// The channel can be used, though the list may not be here yet.
     joined: tokio::sync::watch::Sender<bool>,
     restore: Mutex<Option<Restore>>,
-    note: Mutex<Option<String>>,
+    note: Mutex<Option<Note>>,
     hook: Mutex<Option<Box<dyn Fn() + Send>>>,
     /// Someone who wants to know which entry changed (the mounted folder).
     pub on_entry: Mutex<Option<Box<dyn Fn(Id, &str) + Send>>>,
@@ -315,6 +319,14 @@ pub struct Marks {
     pub keep: bool,
     pub failed: bool,
     pub paused: bool,
+}
+
+/// Something to tell the person.
+#[derive(Clone, Debug)]
+pub struct Note {
+    pub text: String,
+    /// A folder on the shelf that was copied from there just now, once.
+    pub copied: Option<(Id, PathBuf)>,
 }
 
 impl Engine {
@@ -366,6 +378,8 @@ impl Engine {
             slow: Semaphore::new(10),
             asking: Default::default(),
             near: Default::default(),
+            no_thumb: Default::default(),
+            drawing: Semaphore::new(2),
             up_rate: Default::default(),
             down_rate: Default::default(),
             up: Default::default(),
@@ -503,14 +517,11 @@ impl Engine {
         *self.limits.lock() = l;
     }
 
-    pub fn note(&self) -> Option<String> {
-        self.note.lock().clone()
-    }
-    pub fn clear_note(&self) {
-        *self.note.lock() = None;
+    pub fn note(&self) -> Option<Note> {
+        self.note.lock().take()
     }
     fn say(&self, s: impl Into<String>) {
-        *self.note.lock() = Some(s.into());
+        *self.note.lock() = Some(Note { text: s.into(), copied: None });
         self.tell();
     }
 

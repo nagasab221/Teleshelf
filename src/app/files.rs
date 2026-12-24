@@ -13,7 +13,7 @@ use super::viewer::Viewer;
 use super::widgets::*;
 use super::{App, show};
 use crate::engine::{Engine, Going2, Marks, Peek, Transfer, Way};
-use crate::home::{Look, View};
+use crate::home::{Look, SortBy as Col, View};
 use crate::media::{self, Kind as Sort};
 use crate::model::{Facts, Id, Item, now};
 use eframe::egui::{self, Align2, Color32, CornerRadius, Id as EId, Key, Modifiers, Painter, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -130,6 +130,10 @@ impl Row {
             look: if i.is_dir() { show::folder(i) } else { (show::kind_colour(kind), show::kind_icon(kind)) },
         }
     }
+    /// Its first page can be shown.
+    pub fn is_page(&self) -> bool {
+        !self.dir && media::has_pages(&self.name)
+    }
     pub fn is_media(&self) -> bool {
         !self.dir && matches!(self.kind, Sort::Picture | Sort::Video)
     }
@@ -198,13 +202,6 @@ fn sums(e: &Engine) -> Sums {
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Col {
-    Name,
-    Size,
-    Added,
-}
-
 /// Something to be done after drawing.
 pub enum Act {
     Go(Id),
@@ -241,6 +238,9 @@ pub enum Act {
     Love(Vec<Id>, bool),
     /// Asks for the album.
     ToAlbum(Vec<Id>),
+    /// Asks whether a folder should be kept synced with one here.
+    Sync(Id),
+    Unsync(std::path::PathBuf),
     AddTo(Vec<Id>, Id),
     TakeOut(Vec<Id>, Id),
     NewAlbum(Vec<Id>),
@@ -288,6 +288,12 @@ pub struct Files {
     picking: bool,
     anchor: Option<Id>,
     sort: Option<(Col, bool)>,
+    /// Which place that's for.
+    sort_for: Option<String>,
+    /// Folders on the shelf that are synced, and with which ones here.
+    synced: Vec<(Id, std::path::PathBuf)>,
+    /// The track that's on, and whether it plays.
+    tune: Option<(Id, bool)>,
     rows: Vec<Row>,
     key: Key2,
     built: Option<Instant>,
@@ -406,10 +412,12 @@ impl Files {
         }
     }
 
-    pub fn draw(&mut self, app: &mut App, ui: &mut Ui, full: Rect) {
+    pub fn draw(&mut self, app: &mut App, ui: &mut Ui, whole: Rect) {
         let Some(s) = &app.shelf else { return };
         let e = s.engine.clone();
         self.pics.frame(ui.ctx());
+        self.tune = app.music.as_ref().and_then(|m| Some((m.seen()?.id, m.is_playing())));
+        let (full, foot) = whole.split_top_bottom_at_y(whole.bottom() - if self.tune.is_some() { super::music::TALL } else { 0.0 });
         if self.cloud != (app.set.look == Look::Cloud) {
             self.cloud = !self.cloud;
             self.facts = None;
@@ -466,6 +474,9 @@ impl Files {
             if self.cloud {
                 cloud::edge(app, ui, side);
             }
+            if self.tune.is_some() {
+                self.music_bar(app, &e, ui, foot);
+            }
         });
         if t.dark {
             p.vline(main.left(), full.y_range(), Stroke::new(1.0, if self.cloud { t.edge() } else { t.rail }));
@@ -480,19 +491,19 @@ impl Files {
             self.drop_sign(&e, ui, main, &t);
         }
         if live {
-            self.keys(ui.ctx());
+            self.keys(app, ui.ctx());
         }
         if let Some(mut v) = self.viewer.take()
-            && v.draw(app, &e, ui, full, &mut self.pics, &mut self.acts)
+            && v.draw(app, &e, ui, whole, &mut self.pics, &mut self.acts)
         {
             self.viewer = Some(v);
         }
-        self.drawer(app, &e, ui, full);
+        self.drawer(app, &e, ui, whole);
         for a in std::mem::take(&mut self.acts) {
             self.act(app, &e, a);
         }
         if let Some(mut d) = self.dialog.take()
-            && d.draw(app, &e, ui, full, self)
+            && d.draw(app, &e, ui, whole, self)
         {
             self.dialog = Some(d);
         }
@@ -516,7 +527,13 @@ impl Files {
         if self.moving_at.is_none_or(|m| m.elapsed() > Duration::from_millis(180)) {
             self.moving_at = Some(Instant::now());
             self.transfers = e.transfers();
+            self.synced = e.backups().into_iter().map(|b| (b.folder, b.path)).collect();
             self.moving = self.transfers.iter().filter(|t| t.kind == Way::Up).map(|t| (t.id, t.clone())).collect();
+        }
+        let place = self.sort_place();
+        if place != self.sort_for {
+            self.sort = place.as_ref().and_then(|p| app.set.sorts.get(p)).copied();
+            self.sort_for = place;
         }
         let key = Key2 { changes, at: Some(self.at.0), page: self.page, search: self.search.trim().to_lowercase(), cloud: self.cloud, part: self.part, sort: self.sort.map(|(c, d)| (c as u8, d)) };
         let same_place = Key2 { changes: self.key.changes, ..key.clone() } == self.key;
@@ -610,7 +627,9 @@ impl Files {
                 let o = match c {
                     Col::Name => name(a, b),
                     Col::Size => a.size.cmp(&b.size),
+                    Col::Added if k.page == Page::Trash => a.trashed.cmp(&b.trashed),
                     Col::Added => a.added.cmp(&b.added),
+                    Col::Changed => a.modified.cmp(&b.modified),
                 };
                 b.dir.cmp(&a.dir).then(if down { o.reverse() } else { o }).then_with(|| name(a, b))
             }),
@@ -641,7 +660,6 @@ impl Files {
                 self.page = Page::Shelf;
                 self.search.clear();
                 self.sel.clear();
-                self.sort = None;
             }
             Act::Find(id) => {
                 if let Some(p) = e.look(|ix| ix.get(id).map(|i| i.parent)) {
@@ -664,7 +682,6 @@ impl Files {
                 self.page = p;
                 self.search.clear();
                 self.sel.clear();
-                self.sort = None;
             }
             Act::Only(id) => {
                 self.picking = false;
@@ -713,7 +730,25 @@ impl Files {
                     self.viewer = Some(Viewer::new(ids, id));
                     return;
                 }
+                if media::kind(&i.name) == Sort::Sound {
+                    // Once more on the one that's playing: stop, or go on.
+                    if let (Some(m), Some((now, _))) = (&app.music, self.tune)
+                        && now == id
+                    {
+                        return m.turn();
+                    }
+                    return app.play_music(self.tracks(e, id), id);
+                }
                 app.open_file(id);
+            }
+            Act::Sync(id) => {
+                let (e, post) = (e.clone(), app.post.clone());
+                app.rt.spawn_blocking(move || post.send(super::Msg::SyncFrom(id, e.place_of(id))));
+            }
+            Act::Unsync(p) => {
+                e.stop_backup(&p);
+                self.moving_at = None;
+                app.say(format!("{} isn't synced any more. What's on the shelf stays there.", p.file_name().unwrap_or_default().to_string_lossy()));
             }
             Act::Outside(id) => app.open_file(id),
             Act::Reveal(id) => {
@@ -784,13 +819,92 @@ impl Files {
         }
     }
 
+    /// The tracks around one, in the order they're shown.
+    fn tracks(&self, e: &Engine, id: Id) -> Vec<Id> {
+        let l: Vec<Id> = self.rows.iter().filter(|r| !r.dir && r.kind == Sort::Sound).map(|r| r.id).collect();
+        if l.contains(&id) {
+            return l;
+        }
+        // From somewhere else, like those added lately: its folder then.
+        e.look(|ix| {
+            let Some(i) = ix.get(id) else { return vec![id] };
+            let mut l: Vec<&Item> = ix.children(i.parent).filter(|i| !i.is_dir() && i.trashed == 0 && media::kind(&i.name) == Sort::Sound).collect();
+            l.sort_by(|a, b| natural(&a.name, &b.name));
+            l.into_iter().map(|i| i.id).collect()
+        })
+    }
+
+    /// Under which name it's remembered how this place is sorted.
+    fn sort_place(&self) -> Option<String> {
+        if !self.search.trim().is_empty() {
+            return Some("search".into());
+        }
+        match self.page {
+            Page::Shelf => Some(self.at.0.hex()),
+            Page::Only(p @ (Pile::Docs | Pile::Music)) => Some(p.name().into()),
+            Page::Trash => Some("Trash".into()),
+            _ => None,
+        }
+    }
+    /// How this place is sorted if nothing else was chosen.
+    fn usual(&self, app: &App) -> (Col, bool) {
+        match self.page {
+            _ if !self.search.trim().is_empty() => (Col::Name, false),
+            Page::Shelf if app.set.view == View::Chat && !self.cloud => (Col::Added, false),
+            Page::Trash => (Col::Added, true),
+            _ => (Col::Changed, true),
+        }
+    }
+    fn sort_by(&mut self, app: &mut App, s: Option<(Col, bool)>) {
+        self.sort = s;
+        let Some(p) = self.sort_place() else { return };
+        match s {
+            Some(s) => app.set.sorts.insert(p, s),
+            None => app.set.sorts.remove(&p),
+        };
+        app.save();
+    }
+    /// The button that sorts, with its menu.
+    fn sort_button(&mut self, app: &mut App, ui: &mut Ui, t: &Th, b: Rect) {
+        let usual = self.usual(app);
+        let now = self.sort.unwrap_or(usual);
+        let q = icon_button(ui, t, b, Ic::Sort, "Sort", if self.sort.is_some() { t.link } else { t.sub });
+        let mut new = None;
+        egui::Popup::menu(&q).show(|ui| {
+            for (c, name) in [(Col::Name, "Name"), (Col::Changed, "Date changed"), (Col::Added, if self.page == Page::Trash { "Date deleted" } else { "Date added" }), (Col::Size, "Size")] {
+                let on = now.0 == c;
+                // The same again turns it round.
+                if choice(ui, t, name, on, Some(if now.1 { Ic::Down } else { Ic::Up }), 156.0) {
+                    new = Some((c, if on { !now.1 } else { c != Col::Name }));
+                    ui.close();
+                }
+            }
+        });
+        if let Some(n) = new {
+            self.sort_by(app, Some(n).filter(|n| *n != usual));
+        }
+    }
+
+    /// With which folder here one on the shelf is synced, and whether it's
+    /// only a part of that.
+    fn sync_of(&self, e: &Engine, id: Id) -> Option<(std::path::PathBuf, bool)> {
+        if self.synced.is_empty() {
+            return None;
+        }
+        let up: Vec<Id> = e.look(|ix| ix.chain(id).iter().rev().map(|i| i.id).collect());
+        up.iter().enumerate().find_map(|(n, id)| self.synced.iter().find(|s| s.0 == *id).map(|s| (s.1.clone(), n > 0)))
+    }
+    fn is_synced(&self, id: Id) -> bool {
+        self.synced.iter().any(|s| s.0 == id)
+    }
+
     /// Where a file is in the folder on this computer.
     fn outside(&self, app: &App, e: &Engine, id: Id) -> Option<std::path::PathBuf> {
         let m = app.shelf.as_ref()?.mount.as_ref()?;
         Some(m.at().join(e.look(|ix| ix.path(id))))
     }
 
-    fn keys(&mut self, ctx: &egui::Context) {
+    fn keys(&mut self, app: &App, ctx: &egui::Context) {
         use egui::Modifiers as M;
         let typing = ctx.egui_wants_keyboard_input();
         let hit = |m: M, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
@@ -809,6 +923,12 @@ impl Files {
         }
         if typing {
             return;
+        }
+        if let Some(m) = &app.music
+            && ctx.memory(|m| m.focused().is_none())
+            && hit(M::NONE, Key::Space)
+        {
+            m.turn();
         }
         if hit(M::CTRL, Key::A) {
             self.sel = self.rows.iter().map(|r| r.id).collect();
@@ -998,7 +1118,7 @@ impl Files {
                 } else {
                     let (i, s) = &all[k - 1];
                     self.chat_line(ui, &t, rect, &q, i.id, &i.name, show::folder(i), i.pinned, s, i.added, here && top == Some(i.id));
-                    self.folder_menu(&q, &t, i, app.shows_folder());
+                    self.folder_menu(e, &q, &t, i, app.shows_folder());
                 }
             }
         });
@@ -1022,6 +1142,9 @@ impl Files {
             p.rect_stroke(r.shrink(2.0), 8.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
         }
         badge(p, pos2(r.left() + 33.0, r.center().y), 44.0, look.0, look.1);
+        if self.is_synced(id) {
+            sync_mark(p, pos2(r.left() + 33.0, r.center().y), 40.0, fill);
+        }
         let (x, right) = (r.left() + 65.0, r.right() - 12.0);
         let (ink, dim) = if on { (Color32::WHITE, t.sel_ink) } else { (t.ink, t.sub) };
         let when = s.last.0.max(added);
@@ -1061,9 +1184,9 @@ impl Files {
         }
     }
 
-    fn folder_menu(&mut self, q: &Response, t: &Th, i: &Item, mounted: bool) {
+    fn folder_menu(&mut self, e: &Engine, q: &Response, t: &Th, i: &Item, mounted: bool) {
         let mut a = None;
-        q.context_menu(|ui| a = folder_items(ui, t, i, mounted));
+        q.context_menu(|ui| a = folder_items(ui, t, i, mounted, self.sync_of(e, i.id)));
         self.acts.extend(a);
     }
 
@@ -1376,7 +1499,7 @@ impl Files {
                 }
                 if let Some(i) = &here {
                     gap(ui, &t);
-                    a = folder_items(ui, &t, i, mounted).or(a.take());
+                    a = folder_items(ui, &t, i, mounted, self.sync_of(e, i.id)).or(a.take());
                 }
             });
             self.acts.extend(a);
@@ -1397,10 +1520,13 @@ impl Files {
                 }
                 if icon_button(ui, &t, b, i, tip, if on { t.link } else { t.sub }).clicked() {
                     app.set.view = v;
-                    self.sort = None;
                     self.key = Key2::default();
                 }
             }
+        }
+        if self.sort_for.is_some() && !(self.rows.is_empty() && self.sort.is_none()) {
+            let b = place(36.0);
+            self.sort_button(app, ui, &t, b);
         }
         if self.view(app) == View::Wall {
             self.wall_buttons(ui, &t, &mut place);
@@ -1476,7 +1602,17 @@ impl Files {
         let sub = match self.page {
             Page::Shelf if shelf => {
                 let s = if self.cloud && self.at.0 == Id::ROOT { self.total() } else { self.sums.lock().of.get(&self.at.0).cloned().unwrap_or_default() };
-                if s.files == 0 { "No files".into() } else { format!("{}, {}", show::count(s.files, "file", "files"), show::size(s.size)) }
+                let s = if s.files == 0 { "No files".into() } else { format!("{}, {}", show::count(s.files, "file", "files"), show::size(s.size)) };
+                match self.sync_of(e, self.at.0) {
+                    Some((p, false)) => {
+                        // The end of the path says the most.
+                        let nice = super::nice(&p);
+                        let l: Vec<&str> = nice.split('/').filter(|x| !x.is_empty()).collect();
+                        format!("{s}, synced with {}", if l.len() > 3 { format!("…/{}", l[l.len() - 2..].join("/")) } else { nice.clone() })
+                    }
+                    Some((p, true)) => format!("{s}, synced as part of {}", p.file_name().unwrap_or_default().to_string_lossy()),
+                    None => s,
+                }
             }
             Page::Trash if !searching => match app.set.limits.trash_days {
                 0 => "Stays here until you empty it".into(),
@@ -1576,7 +1712,7 @@ impl Files {
 
     /// The folders inside this one, in the bar under the header. Returns how
     /// high it is.
-    fn chips(&mut self, _e: &Engine, ui: &mut Ui, body: Rect, t: &Th) -> f32 {
+    fn chips(&mut self, e: &Engine, ui: &mut Ui, body: Rect, t: &Th) -> f32 {
         let dirs: Vec<Row> = self.rows.iter().filter(|r| r.dir).cloned().collect();
         if dirs.is_empty() {
             return 0.0;
@@ -1627,7 +1763,7 @@ impl Files {
                 if d.parts > 0 {
                     text(p, pos2(n.right() + 6.0, b.center().y + 0.5), Align2::LEFT_CENTER, &d.parts.to_string(), 12.0, W::N, t.sub, 60.0);
                 }
-                self.row_events(ui, &q, t, d, Marks::default());
+                self.row_events(e, ui, &q, t, d, Marks::default());
                 if self.picking {
                     self.pick_box(ui, t, pos2(b.left() + 16.0, b.center().y), d.id, &d.name, false);
                 }
@@ -1651,12 +1787,14 @@ impl Files {
         };
         let n = now();
         let files: Vec<usize> = (0..self.rows.len()).filter(|i| !self.rows[*i].dir).collect();
+        // Days only make sense one after the other.
+        let by_day = self.sort.is_none_or(|s| s.0 == Col::Added);
         let mut last = None;
         let mut k = 0;
         while k < files.len() {
             let r = &self.rows[files[k]];
             let d = show::local(r.added).date();
-            if last != Some(d) {
+            if last != Some(d) && by_day {
                 last = Some(d);
                 push(&mut self.cells, 24.0, 8.0, What::Day(show::day(r.added, n)));
             }
@@ -1704,7 +1842,7 @@ impl Files {
         c.set_clip_rect(r.intersect(ui.clip_rect()));
         let cells = std::mem::take(&mut self.cells);
         let rows = std::mem::take(&mut self.rows);
-        let mut area = egui::ScrollArea::vertical().id_salt(("chat", self.at.0)).auto_shrink(false).stick_to_bottom(true);
+        let mut area = egui::ScrollArea::vertical().id_salt(("chat", self.at.0, format!("{:?}", self.sort))).auto_shrink(false).stick_to_bottom(self.sort.is_none());
         if std::mem::take(&mut self.to_newest) {
             area = area.vertical_scroll_offset(total + push - r.height());
         }
@@ -1733,7 +1871,11 @@ impl Files {
                         ui.painter().rect_filled(b, 12.0, if t.dark { t.sel.gamma_multiply(0.55) } else { mix(t.accent, t.sub, 0.7).gamma_multiply(0.75) });
                         text(ui.painter(), b.center(), Align2::CENTER_CENTER, s, 12.5, W::M, Color32::WHITE, 300.0);
                     }
-                    What::File(i) => self.file_bubble(ui, &t, at(w), &rows[*i], marks[&rows[*i].id], last),
+                    What::File(i) => {
+                        let row = &rows[*i];
+                        let page = if row.is_page() { self.pics.get(e, &app.rt, ui.ctx(), row.id, row.sid) } else { None };
+                        self.file_bubble(e, ui, &t, at(w), row, marks[&row.id], last, page)
+                    }
                     What::One(i, size) => self.media_bubble(app, e, ui, &t, at(size.x), &rows[*i], marks[&rows[*i].id]),
                     What::Album(l) => self.album_bubble(app, e, ui, &t, at(MEDIA.min(w)), l, &rows, &marks),
                     _ => {}
@@ -1742,7 +1884,7 @@ impl Files {
         });
         // The way back down to the newest.
         let end = total + push - r.height();
-        let far = ui.ctx().animate_bool_with_time(EId::unique("far up"), out.state.clamped_offset().y < end - 160.0, 0.15);
+        let far = ui.ctx().animate_bool_with_time(EId::unique("far up"), self.sort.is_none() && out.state.clamped_offset().y < end - 160.0, 0.15);
         if far > 0.0 {
             let at = pos2(r.right() - 34.0, r.bottom() - 34.0 + 60.0 * (1.0 - far));
             let p = ui.painter().with_clip_rect(r);
@@ -1806,11 +1948,11 @@ impl Files {
         }
     }
 
-    fn row_events(&mut self, ui: &Ui, q: &Response, t: &Th, r: &Row, m: Marks) {
+    fn row_events(&mut self, e: &Engine, ui: &Ui, q: &Response, t: &Th, r: &Row, m: Marks) {
         named(q, &r.name);
         self.row_click(ui, q, r.id);
         self.row_drag(q, r.id);
-        self.menu(q, t, r, m);
+        self.menu(e, q, t, r, m);
     }
 
     /// Whether the box to choose something with is there: under the pointer,
@@ -1866,8 +2008,9 @@ impl Files {
         }
     }
 
-    fn menu(&mut self, q: &Response, t: &Th, r: &Row, m: Marks) {
+    fn menu(&mut self, e: &Engine, q: &Response, t: &Th, r: &Row, m: Marks) {
         let mut a = None;
+        let synced = if r.dir { self.sync_of(e, r.id) } else { None };
         let ids = self.with(r.id);
         let (one, trash) = (ids.len() == 1, self.page == Page::Trash);
         let elsewhere = !matches!(self.page, Page::Shelf) || !self.search.trim().is_empty();
@@ -1888,6 +2031,24 @@ impl Files {
             }
             if one && item(ui, t, Ic::Home, "Show in file manager") {
                 a = Some(Act::Reveal(r.id));
+            }
+            if one && r.kind == Sort::Sound && !r.dir && item(ui, t, Ic::Eye, "Open in another program") {
+                a = Some(Act::Outside(r.id));
+            }
+            if one && r.dir {
+                match synced {
+                    None => {
+                        if item(ui, t, Ic::Sync, "Sync from this PC…") {
+                            a = Some(Act::Sync(r.id));
+                        }
+                    }
+                    Some((p, false)) => {
+                        if item(ui, t, Ic::Sync, "Stop syncing") {
+                            a = Some(Act::Unsync(p));
+                        }
+                    }
+                    Some((_, true)) => {}
+                }
             }
             if one && elsewhere && item(ui, t, Ic::Chat, "Go to its folder") {
                 a = Some(Act::Find(r.id));
@@ -1971,7 +2132,8 @@ impl Files {
         if on { t.mark } else { mix(t.bubble, t.ink, h * 0.035) }
     }
 
-    fn file_bubble(&mut self, ui: &mut Ui, t: &Th, most: Rect, row: &Row, m: Marks, tail: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn file_bubble(&mut self, e: &Engine, ui: &mut Ui, t: &Th, most: Rect, row: &Row, m: Marks, tail: bool, page: Option<egui::TextureHandle>) {
         let t = &t.on_bubble();
         let (s, how) = self.told(row, m);
         let when = show::local(row.added).clock();
@@ -1985,14 +2147,18 @@ impl Files {
         let on = self.sel.contains(&row.id);
         let fill = self.bubble_fill(ui, t, &q, on);
         bubble(ui.painter(), r, fill, tail);
-        self.file_disc(ui, t, pos2(r.left() + 32.0, r.center().y), 42.0, row);
+        let c = pos2(r.left() + 32.0, r.center().y);
+        match page.filter(|_| !self.moving.contains_key(&row.id)) {
+            Some(x) => sheet(ui.painter(), &x, Rect::from_center_size(c, vec2(42.0, 42.0)), 6.0.into(), t.dark),
+            None => self.file_disc(ui, t, c, 42.0, row),
+        }
         let p = ui.painter();
         let x = r.left() + 63.0;
         let edge = self.stamp(p, pos2(r.right() - 11.0, r.bottom() - 14.0), t, &when, m);
         let boxed = self.boxed(ui, r);
         text(p, pos2(x, r.top() + 20.0), Align2::LEFT_CENTER, &row.name, 13.5, W::M, t.ink, r.right() - if boxed { 34.0 } else { 12.0 } - x);
         text(p, pos2(x, r.top() + 39.0), Align2::LEFT_CENTER, &s, 12.5, W::N, [t.sub, t.link, t.warn][how as usize], edge - x - 4.0);
-        self.row_events(ui, &q, t, row, m);
+        self.row_events(e, ui, &q, t, row, m);
         if boxed {
             self.pick_box(ui, t, pos2(r.right() - 18.0, r.top() + 18.0), row.id, &row.name, false);
         }
@@ -2005,7 +2171,15 @@ impl Files {
     fn file_disc(&self, ui: &Ui, t: &Th, c: egui::Pos2, size: f32, row: &Row) {
         let p = ui.painter();
         if row.dir {
-            return badge(p, c, size, row.look.0, row.look.1);
+            badge(p, c, size, row.look.0, row.look.1);
+            if self.is_synced(row.id) {
+                sync_mark(p, c, size, t.bg);
+            }
+            return;
+        }
+        if let Some((_, going)) = self.tune.filter(|x| x.0 == row.id) {
+            p.circle_filled(c, size / 2.0, t.button);
+            return super::music::dancing(ui, c, size * 0.42, going, Th::ON);
         }
         match self.moving.get(&row.id) {
             Some(x) if x.state == Going2::Now => {
@@ -2028,7 +2202,16 @@ impl Files {
         let left = if self.boxed(ui, r) { 32.0 } else { 6.0 };
         let p = ui.painter();
         match self.pics.get(e, &app.rt, ui.ctx(), row.id, row.sid) {
+            Some(x) if row.is_page() => {
+                p.rect_filled(r, round, t.soft);
+                let w = (r.width() * 0.8).min(r.height() * 1.25);
+                sheet(p, &x, Rect::from_min_max(pos2(r.center().x - w / 2.0, r.top() + 9.0), pos2(r.center().x + w / 2.0, r.bottom())), CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, t.dark);
+            }
             Some(x) => picture(p, &x, r, round),
+            None if row.is_page() => {
+                p.rect_filled(r, round, t.soft);
+                return self.file_disc(ui, t, r.center(), 50.0, row);
+            }
             None => {
                 p.rect_filled(r, round, mix(t.bubble, row.look.0, 0.28));
                 icon(p, row.look.1, r.center(), 24.0, mix(row.look.0, Color32::WHITE, 0.35));
@@ -2095,7 +2278,7 @@ impl Files {
         if how == 2 {
             self.trouble(ui.painter(), r, &s);
         }
-        self.row_events(ui, &q, t, row, m);
+        self.row_events(e, ui, &q, t, row, m);
         if self.boxed(ui, r) {
             self.pick_box(ui, t, r.min + vec2(17.0, 17.0), row.id, &row.name, true);
         }
@@ -2123,7 +2306,7 @@ impl Files {
                 ui.painter().rect_filled(b, round, Color32::from_white_alpha(14));
             }
             let m = marks[&row.id];
-            self.row_events(ui, &q, t, row, m);
+            self.row_events(e, ui, &q, t, row, m);
             if self.boxed(ui, b) {
                 self.pick_box(ui, t, b.min + vec2(17.0, 17.0), row.id, &row.name, true);
             }
@@ -2153,8 +2336,11 @@ impl Files {
         let x_size = x_date - 16.0;
         let head = Rect::from_min_size(r.min, vec2(r.width(), 28.0));
         ui.painter().hline(r.x_range(), head.bottom(), Stroke::new(1.0, t.line));
-        for (c, name, b, al) in [(Col::Name, "Name", Rect::from_x_y_ranges(r.left() + 14.0..=x_size - 90.0, head.y_range()), Align2::LEFT_CENTER), (Col::Size, "Size", Rect::from_x_y_ranges(x_size - 80.0..=x_size, head.y_range()), Align2::RIGHT_CENTER), (Col::Added, if trash { "Deleted" } else { "Added" }, Rect::from_x_y_ranges(x_date..=x_where - 6.0, head.y_range()), Align2::LEFT_CENTER)] {
-            if c == Col::Added && !dates {
+        // The date that it's sorted by is the one that's shown.
+        let changed = !trash && self.sort.is_some_and(|s| s.0 == Col::Changed);
+        let when = if changed { Col::Changed } else { Col::Added };
+        for (c, name, b, al) in [(Col::Name, "Name", Rect::from_x_y_ranges(r.left() + 14.0..=x_size - 90.0, head.y_range()), Align2::LEFT_CENTER), (Col::Size, "Size", Rect::from_x_y_ranges(x_size - 80.0..=x_size, head.y_range()), Align2::RIGHT_CENTER), (when, if trash { "Deleted" } else if changed { "Changed" } else { "Added" }, Rect::from_x_y_ranges(x_date..=x_where - 6.0, head.y_range()), Align2::LEFT_CENTER)] {
+            if c == when && !dates {
                 continue;
             }
             let q = ui.interact(b, EId::unique(("col", name)), Sense::click());
@@ -2166,11 +2352,12 @@ impl Files {
                 icon(ui.painter(), if down { Ic::Down } else { Ic::Up }, pos2(x, g.center().y), 11.0, ink);
             }
             if q.clicked() {
-                self.sort = match self.sort {
+                let new = match self.sort {
                     Some((k, d)) if k == c && d == (c != Col::Name) => Some((c, !d)),
                     Some((k, _)) if k == c => None,
                     _ => Some((c, c != Col::Name)),
                 };
+                self.sort_by(app, new);
             }
         }
         if wide {
@@ -2222,7 +2409,7 @@ impl Files {
                 }
                 text(p, pos2(x_size, mid), Align2::RIGHT_CENTER, &if row.dir && row.parts == 0 { String::new() } else { show::size(row.size) }, 13.0, W::N, t.ink, 84.0);
                 if dates {
-                    text(p, pos2(x_date, mid), Align2::LEFT_CENTER, &show::brief(if trash { row.trashed } else { row.added }, n), 13.0, W::N, t.sub, 94.0);
+                    text(p, pos2(x_date, mid), Align2::LEFT_CENTER, &show::brief(if trash { row.trashed } else if changed { row.modified } else { row.added }, n), 13.0, W::N, t.sub, 94.0);
                 }
                 let moving = self.moving.get(&row.id);
                 if row.dir {
@@ -2245,7 +2432,7 @@ impl Files {
                         text(p, pos2(x_where + 24.0, mid), Align2::LEFT_CENTER, s, 12.0, W::N, c, where_w - 24.0);
                     }
                 }
-                self.row_events(ui, &q, &t, row, m);
+                self.row_events(e, ui, &q, &t, row, m);
                 if boxed {
                     self.pick_box(ui, &t, pos2(b.left() + 27.0, b.center().y), row.id, &row.name, false);
                 }
@@ -2286,8 +2473,10 @@ impl Files {
             cells.push(Cell { y: *y, h, what: What::Tiles(tiles) });
             *y += h + GAP;
         };
+        // Months only make sense one after the other.
+        let by_month = self.sort.is_none_or(|s| s.0 == Col::Changed);
         for (i, r) in self.rows.iter().enumerate().filter(|r| r.1.is_media()) {
-            let m = show::month(r.modified);
+            let m = if by_month { show::month(r.modified) } else { String::new() };
             if m != last {
                 flush(&mut self.cells, &mut y, &mut row, false);
                 if !last.is_empty() {
@@ -2364,7 +2553,7 @@ impl Files {
                                 ui.painter().rect_filled(f, CornerRadius { sw: 5, se: 5, ..Default::default() }, Color32::from_black_alpha(150));
                                 text(ui.painter(), pos2(f.left() + 7.0, f.center().y), Align2::LEFT_CENTER, &row.name, 11.5, W::N, Color32::WHITE, f.width() - 14.0);
                             }
-                            self.row_events(ui, &q, &t, row, m);
+                            self.row_events(e, ui, &q, &t, row, m);
                             if self.boxed(ui, b) {
                                 self.pick_box(ui, &t, b.min + vec2(17.0, 17.0), row.id, &row.name, true);
                             }
@@ -2498,7 +2687,7 @@ impl Files {
             && let Some(row) = self.rows.iter().find(|x| x.id == one).cloned()
             && !row.dir
         {
-            let h = if row.is_media() || row.kind == Sort::Sound { 150.0 } else { 0.0 };
+            let h = if row.is_page() { 200.0 } else if row.is_media() || row.kind == Sort::Sound { 150.0 } else { 0.0 };
             if h > 0.0 {
                 let b = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), h));
                 self.tile(app, e, ui, &t, b, &row, 10.0.into(), row.kind == Sort::Video);
@@ -2645,9 +2834,42 @@ impl Files {
             }
             y += 42.0;
         }
+        if folder != Id::ROOT {
+            y = self.sync_told(e, ui, &t, r, y, folder);
+        }
         if app.shows_folder() && button_at(ui, &t, Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 36.0)), "Show in file manager", Kind::Soft, true).clicked() {
             super::open_outside(app.set.folder.join(e.look(|ix| ix.path(folder))));
         }
+    }
+
+    /// Whether what changes in this folder here goes up, in plain words.
+    fn sync_told(&mut self, e: &Engine, ui: &mut Ui, t: &Th, r: Rect, y: f32, folder: Id) -> f32 {
+        let s = self.sync_of(e, folder);
+        let (head, words) = match &s {
+            Some((p, false)) => ("Synced".to_string(), format!("New and changed files in {} go up by themselves.", super::nice(p))),
+            Some((p, true)) => ("Synced".to_string(), format!("As part of {}: new and changed files go up by themselves.", super::nice(p))),
+            None => ("Not synced".to_string(), "What's in here was copied once. Later changes on this PC don't go up.".into()),
+        };
+        let w = r.width() - 24.0;
+        let button = match s {
+            None => Some(("Sync from this PC…", Act::Sync(folder))),
+            Some((p, false)) => Some(("Stop syncing", Act::Unsync(p))),
+            _ => None,
+        };
+        let g = wrapped(ui.painter(), &words, 12.5, W::N, t.sub, w, 5);
+        let b = Rect::from_min_size(pos2(r.left(), y + 4.0), vec2(r.width(), 40.0 + g.size().y + if button.is_some() { 44.0 } else { 6.0 }));
+        ui.painter().rect_filled(b, 10.0, t.soft.gamma_multiply(0.6));
+        let on = head == "Synced";
+        icon(ui.painter(), if on { Ic::Sync } else { Ic::Copy }, pos2(b.left() + 21.0, b.top() + 19.0), 16.0, if on { COLOURS[2] } else { t.sub });
+        text(ui.painter(), pos2(b.left() + 37.0, b.top() + 19.0), Align2::LEFT_CENTER, &head, 13.0, W::M, t.ink, w - 26.0);
+        let down = b.top() + 34.0 + g.size().y;
+        ui.painter().galley(pos2(b.left() + 12.0, b.top() + 34.0), g, t.sub);
+        if let Some((label, a)) = button
+            && button_at(ui, t, Rect::from_min_size(pos2(b.left() + 12.0, down + 8.0), vec2(w, 32.0)), label, Kind::Soft, true).clicked()
+        {
+            self.acts.push(a);
+        }
+        b.bottom() + 8.0
     }
 
     fn facts(&self, ui: &Ui, t: &Th, r: Rect, mut y: f32, f: &[(&str, String)]) -> f32 {
@@ -2698,6 +2920,7 @@ impl Files {
         icon(&p, Ic::Up, r.center() - vec2(0.0, 30.0), 44.0, t.link);
         let name = e.look(|ix| ix.get(self.folder()).map(|i| i.name.clone())).unwrap_or(self.top_name().into());
         text(&p, r.center() + vec2(0.0, 16.0), Align2::CENTER_CENTER, &format!("Let go to add to {name}"), 17.0, W::M, t.ink, r.width() - 60.0);
+        text(&p, r.center() + vec2(0.0, 40.0), Align2::CENTER_CENTER, "It's copied once. Later changes on this PC don't go up.", 13.0, W::N, t.sub, r.width() - 60.0);
     }
 
     pub fn let_go(&mut self) {
@@ -2811,7 +3034,7 @@ fn natural(a: &str, b: &str) -> std::cmp::Ordering {
 
 /// How many pictures are in each line of an album.
 /// What can be done with a folder.
-fn folder_items(ui: &mut Ui, t: &Th, i: &Item, mounted: bool) -> Option<Act> {
+fn folder_items(ui: &mut Ui, t: &Th, i: &Item, mounted: bool, synced: Option<(std::path::PathBuf, bool)>) -> Option<Act> {
     let mut a = None;
     if item(ui, t, Ic::Pin, if i.pinned { "Unpin" } else { "Pin to the top" }) {
         a = Some(Act::Pin(i.id, !i.pinned));
@@ -2823,6 +3046,20 @@ fn folder_items(ui: &mut Ui, t: &Th, i: &Item, mounted: bool) -> Option<Act> {
         a = Some(Act::Look(i.id));
     }
     gap(ui, t);
+    match synced {
+        None => {
+            if item(ui, t, Ic::Sync, "Sync from this PC…") {
+                a = Some(Act::Sync(i.id));
+            }
+        }
+        Some((p, false)) => {
+            if item(ui, t, Ic::Sync, "Stop syncing") {
+                a = Some(Act::Unsync(p));
+            }
+        }
+        // That's for the folder it's a part of.
+        Some((_, true)) => {}
+    }
     if mounted && item(ui, t, Ic::Folder, "Show in file manager") {
         a = Some(Act::Reveal(i.id));
     }
@@ -2875,6 +3112,17 @@ pub fn bar(p: &Painter, r: Rect, share: f32, t: &Th) {
     p.rect_filled(r, r.height() / 2.0, if t.dark { mix(t.side, t.ink, 0.13) } else { mix(t.line, t.sub, 0.15) });
     let w = (r.width() * share.clamp(0.0, 1.0)).max(r.height());
     p.rect_filled(Rect::from_min_size(r.min, vec2(w, r.height())), r.height() / 2.0, t.accent);
+}
+
+/// The top of a page, as wide as `r`.
+fn sheet(p: &Painter, tex: &egui::TextureHandle, r: Rect, round: CornerRadius, dark: bool) {
+    let s = tex.resolution_vec2();
+    // As much of it as fits in there; wide ones from the middle.
+    let k = (r.width() / s.x).max(r.height() / s.y);
+    let part = vec2(r.width() / k / s.x, r.height() / k / s.y);
+    let uv = Rect::from_min_size(pos2((1.0 - part.x) / 2.0, 0.0), part);
+    p.add(egui::epaint::RectShape::filled(r, round, if dark { Color32::from_gray(224) } else { Color32::WHITE }).with_texture(tex.id(), uv));
+    p.rect_stroke(r, round, Stroke::new(1.0, Color32::from_black_alpha(35)), StrokeKind::Inside);
 }
 
 pub fn check(p: &Painter, c: egui::Pos2, k: f32, ink: Color32) {

@@ -315,7 +315,7 @@ impl Form {
         let mut y = r.top() + if self.doing == Doing::Set { 48.0 } else { 58.0 };
         let mut after = After::Stay;
         if self.doing == Doing::Set {
-            let s = "Asked for when Teleshelf starts and after a while without use. Until then the folder is closed, and after a restart uploads and backups wait.\nCopies kept on this PC for speed aren't encrypted, so it doesn't protect them from someone who gets at the disk.";
+            let s = "Asked for when Teleshelf starts and after a while without use. Until then the folder is closed, and after a restart uploads and synced folders wait.\nCopies kept on this PC for speed aren't encrypted, so it doesn't protect them from someone who gets at the disk.";
             y += para(ui.painter(), pos2(c.left(), y), s, 12.5, W::N, t.sub, c.width()).height() + 10.0;
             match app.account() {
                 Some(n) => {

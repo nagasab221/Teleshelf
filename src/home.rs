@@ -55,6 +55,18 @@ pub struct Settings {
     /// Of films, 0 to 100.
     pub volume: f64,
     pub muted: bool,
+    /// Of music and recordings.
+    pub speed: f64,
+    /// How a folder or page is sorted, if not as usual, and whether downwards.
+    pub sorts: std::collections::BTreeMap<String, (SortBy, bool)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SortBy {
+    Name,
+    Size,
+    Added,
+    Changed,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,7 +189,7 @@ pub enum View {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { channel: 0, channel_title: String::new(), bot: String::new(), folder: home().join("Teleshelf"), folder_on: true, limits: Limits::default(), light: false, night: Theme::Night, day: Theme::Day, accent: 0, back: Back::Pattern, back_dim: 35, back_blur: false, changed: 0, look: Look::Chat, view: View::Chat, about: true, tray: true, autostart: true, menu: true, lock_after: 60, size: (1180.0, 760.0), side: 228.0, updates: true, version: String::new(), paused: false, volume: 100.0, muted: false }
+        Settings { channel: 0, channel_title: String::new(), bot: String::new(), folder: home().join("Teleshelf"), folder_on: true, limits: Limits::default(), light: false, night: Theme::Night, day: Theme::Day, accent: 0, back: Back::Pattern, back_dim: 35, back_blur: false, changed: 0, look: Look::Chat, view: View::Chat, about: true, tray: true, autostart: true, menu: true, lock_after: 60, size: (1180.0, 760.0), side: 228.0, updates: true, version: String::new(), paused: false, volume: 100.0, muted: false, speed: 1.0, sorts: Default::default() }
     }
 }
 
@@ -372,7 +384,7 @@ impl Home {
 
     // ---- the right-click menu ----
 
-    /// "Send to Teleshelf" and "Back up this folder" in Dolphin's menu.
+    /// The two ways to add something, in Dolphin's menu.
     pub fn set_menu(&self, on: bool) {
         // A second shelf has none.
         if self.own.is_some() {
@@ -400,20 +412,24 @@ impl Home {
     }
 }
 
+/// The names there: which one happens once, and which goes on.
+pub const ONCE: &str = "Copy to Teleshelf once";
+pub const SYNCED: &str = "Keep synced with Teleshelf";
+
 fn write_menu(dir: &Path, exe: &Path, on: bool) {
     use std::os::unix::fs::PermissionsExt;
     let exe = exe.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%");
     let all = [
-        ("send-to-teleshelf.desktop", "application/octet-stream;inode/directory;", "send", "Send to Teleshelf", ""),
-        ("back-up-with-teleshelf.desktop", "inode/directory;", "backup", "Back up this folder with Teleshelf", "--backup "),
+        ("send-to-teleshelf.desktop", "application/octet-stream;inode/directory;", "send", ONCE, "edit-copy", ""),
+        ("back-up-with-teleshelf.desktop", "inode/directory;", "backup", SYNCED, "folder-sync", "--sync "),
     ];
-    for (file, kinds, action, name, with) in all {
+    for (file, kinds, action, name, icon, with) in all {
         let p = dir.join(file);
         if !on {
             let _ = std::fs::remove_file(p);
             continue;
         }
-        let s = format!("[Desktop Entry]\nType=Service\nMimeType={kinds}\nX-KDE-ServiceTypes=KonqPopupMenu/Plugin\nActions={action};\nX-KDE-Priority=TopLevel\n\n[Desktop Action {action}]\nName={name}\nIcon=teleshelf\nExec=\"{exe}\" {with}%F\n");
+        let s = format!("[Desktop Entry]\nType=Service\nMimeType={kinds}\nX-KDE-ServiceTypes=KonqPopupMenu/Plugin\nActions={action};\nX-KDE-Priority=TopLevel\n\n[Desktop Action {action}]\nName={name}\nIcon={icon}\nExec=\"{exe}\" {with}%F\n");
         if std::fs::read_to_string(&p).is_ok_and(|was| was == s) {
             continue;
         }
@@ -493,7 +509,7 @@ mod menu_tests {
         let d = crate::test_dir();
         super::write_menu(d.path(), "/opt/my apps/teleshelf".as_ref(), true);
         let s = std::fs::read_to_string(d.path().join("back-up-with-teleshelf.desktop")).unwrap();
-        assert!(s.contains("Exec=\"/opt/my apps/teleshelf\" --backup %F") && s.contains("MimeType=inode/directory;\n"), "{s}");
+        assert!(s.contains("Exec=\"/opt/my apps/teleshelf\" --sync %F") && s.contains("MimeType=inode/directory;\n"), "{s}");
         super::write_menu(d.path(), "/opt/my apps/teleshelf".as_ref(), false);
         assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
     }

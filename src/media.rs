@@ -32,6 +32,8 @@ pub fn kind(name: &str) -> Kind {
 
 /// The longer side of a preview, in pixels.
 pub const SIDE: u32 = 400;
+/// Pages are read, not only looked at.
+const PAGE: u32 = 560;
 /// The most a preview may take up in the channel.
 const MOST: usize = 96 * 1024;
 
@@ -122,6 +124,18 @@ fn frame(path: &Path, at: f64) -> Option<image::DynamicImage> {
     image::load(Cursor::new(b), image::ImageFormat::Png).ok()
 }
 
+/// The first page of a PDF. The file may be called anything.
+fn page(path: &Path) -> Option<image::DynamicImage> {
+    let mut c = Command::new("pdftoppm");
+    c.args(["-q", "-f", "1", "-l", "1", "-singlefile", "-scale-to", &PAGE.to_string(), "-png"]).arg(path);
+    image::load(Cursor::new(run(c, Duration::from_secs(20))?), image::ImageFormat::Png).ok()
+}
+
+/// Whether the file has pages that can be shown.
+pub fn has_pages(name: &str) -> bool {
+    name.len() > 4 && name.to_ascii_lowercase().ends_with(".pdf")
+}
+
 /// Makes a version of a video that plays while it loads on a slow line: 720
 /// lines, 30 pictures a second, about 2 Mbit/s. False if it can't be done.
 /// Stops when it's dropped.
@@ -168,6 +182,7 @@ pub fn look(path: &Path, name: &str) -> (Option<Vec<u8>>, Facts) {
             (f.width, f.height) = (0, 0);
             (cover, f)
         }
+        Kind::Document if has_pages(name) => (page(path).and_then(jpeg), Facts::default()),
         _ => (None, Facts::default()),
     }
 }
@@ -187,6 +202,15 @@ mod tests {
         assert_eq!(look(&p, "text.txt"), (None, Facts::default()));
         std::fs::write(&p, b"not a picture").unwrap();
         assert!(look(&p, "broken.jpg").0.is_none());
+
+        // The smallest there is: one empty page, twice as high as wide.
+        let pdf = d.path().join("no-ending");
+        std::fs::write(&pdf, "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 200]>>endobj\ntrailer<</Root 1 0 R>>\n").unwrap();
+        if Command::new("pdftoppm").arg("-v").output().is_ok() {
+            let img = image::load_from_memory(&look(&pdf, "Notes.PDF").0.unwrap()).unwrap();
+            assert_eq!((img.width(), img.height()), (PAGE / 2, PAGE));
+            assert!(look(&p, "broken.pdf").0.is_none());
+        }
 
         let v = d.path().join("v.mp4");
         let made = Command::new("ffmpeg").args(["-v", "error", "-f", "lavfi", "-i", "testsrc=s=640x360:d=3", "-pix_fmt", "yuv420p"]).arg(&v).status();

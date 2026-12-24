@@ -26,6 +26,8 @@ pub enum Dialog {
     Guide { page: usize },
     /// What's new in the version that's out.
     News,
+    /// Whether a folder on the shelf should be kept synced with one here.
+    Sync { id: Id, name: String, path: Option<std::path::PathBuf> },
     /// Something that's better asked about first.
     Sure(Sure),
     /// Cutting out the person's own picture.
@@ -157,6 +159,7 @@ impl Dialog {
             Dialog::ToAlbum { .. } => vec2(360.0, (134.0 + 36.0 * e.albums().len() as f32).min(full.height() - 80.0).min(430.0)),
             Dialog::MoveTo { .. } => vec2(420.0, (full.height() - 80.0).min(460.0)),
             Dialog::Key { .. } => vec2(480.0, 214.0),
+            Dialog::Sync { .. } => vec2(450.0, 286.0),
             Dialog::Leave => vec2(430.0, 196.0),
             Dialog::Account(a) => vec2(430.0, match a.doing { Doing::SignUp => 392.0, Doing::LogIn | Doing::Password => 326.0, Doing::Delete => 270.0 }),
             Dialog::Passcode(p) => vec2(480.0, p.tall),
@@ -278,6 +281,51 @@ impl Dialog {
                 let (go, stop) = buttons(ui, "Done", Kind::Main, true);
                 if go || enter {
                     e.set_look(*id, Some(*look));
+                    return false;
+                }
+                !stop
+            }
+            Dialog::Sync { id, name, path } => {
+                title(ui, &format!("Keep “{name}” synced?"));
+                let b = Rect::from_min_size(c.min + vec2(0.0, 32.0), vec2(c.width(), 42.0));
+                ui.painter().rect_filled(b, 9.0, t.soft.gamma_multiply(0.7));
+                icon(ui.painter(), Ic::Folder, pos2(b.left() + 20.0, b.center().y), 17.0, t.sub);
+                let label = if path.is_some() { "Change…" } else { "Choose…" };
+                let w = wide(ui, label);
+                let k = Rect::from_min_size(pos2(b.right() - w - 5.0, b.center().y - 15.0), vec2(w, 30.0));
+                if button_at(ui, &t, k, label, Kind::Link, true).clicked() {
+                    let (post, id) = (app.post.clone(), *id);
+                    let mut d = rfd::AsyncFileDialog::new().set_title("Which folder on this PC?");
+                    if let Some(p) = path {
+                        d = d.set_directory(p);
+                    }
+                    app.rt.spawn(async move {
+                        if let Some(f) = d.pick_folder().await {
+                            post.send(Msg::SyncFrom(id, Some(f.path().into())));
+                        }
+                    });
+                }
+                let (words, ink) = path.as_ref().map_or(("Which folder on this PC?".to_string(), t.sub), |p| (super::nice(p), t.ink));
+                // The end of a long path says the most.
+                let room = k.left() - b.left() - 48.0;
+                let mut short = words.clone();
+                while line(ui.painter(), &short, 13.0, W::M, ink, 9999.0).size().x > room && short.chars().count() > 4 {
+                    short = format!("…{}", short.chars().skip(if short.starts_with('…') { 2 } else { 1 }).collect::<String>());
+                }
+                text(ui.painter(), pos2(b.left() + 38.0, b.center().y), Align2::LEFT_CENTER, &short, 13.0, W::M, ink, room + 4.0);
+                let mut y = b.bottom() + 14.0;
+                for (i, s) in [(Ic::Up, "What's new or changed in it goes up by itself, while Teleshelf runs."), (Ic::Trash, "Deleting a file on one side doesn't delete it on the other."), (Ic::Cloud, "Changes on the shelf don't come back to this folder.")] {
+                    icon(ui.painter(), i, pos2(c.left() + 20.0, y + 10.0), 16.0, t.link);
+                    y += para(ui.painter(), pos2(c.left() + 38.0, y + 1.0), s, 13.0, W::N, t.sub, c.width() - 40.0).height().max(18.0) + 9.0;
+                }
+                let (go, stop) = buttons(ui, "Keep synced", Kind::Main, path.is_some());
+                if (go || enter) && let Some(p) = path.take() {
+                    let (e, post, id) = (e.clone(), app.post.clone(), *id);
+                    app.rt.spawn_blocking(move || {
+                        if let Err(why) = e.add_backup(&p, Some(id)) {
+                            post.send(Msg::Say(why));
+                        }
+                    });
                     return false;
                 }
                 !stop

@@ -112,15 +112,22 @@ impl Engine {
         self.backups.all.lock().clone()
     }
 
-    /// Keeps a folder on the shelf from now on. The error is for the person.
-    pub fn add_backup(&self, path: &Path) -> Result<(), String> {
+    /// Whether what changes in a folder goes up by itself.
+    pub fn is_synced(&self, path: &Path) -> bool {
+        self.backups.all.lock().iter().any(|b| path.starts_with(&b.path))
+    }
+
+    /// Keeps a folder synced from now on: with one on the shelf that holds a
+    /// copy of it, or else with one of its name at the top. The error is for
+    /// the person.
+    pub fn add_backup(&self, path: &Path, with: Option<Id>) -> Result<(), String> {
         let path = std::fs::canonicalize(path).map_err(|e| format!("{}: {}", path.display(), up::plain(&e)))?;
         if !path.is_dir() {
             return Err(format!("{} isn't a folder.", path.display()));
         }
         let home = std::env::var_os("HOME").map(PathBuf::from);
         if path.parent().is_none() || home.as_deref().is_some_and(|h| h.starts_with(&path)) {
-            return Err("That's too much for one backup: it has the caches and settings of every program in it. Choose the folders that matter, one by one.".into());
+            return Err("That's too much to keep synced: it has the caches and settings of every program in it. Choose the folders that matter, one by one.".into());
         }
         if path.starts_with(&self.dir) || shown().iter().any(|m| path.starts_with(m)) {
             return Err("That folder is on the shelf already.".into());
@@ -129,12 +136,18 @@ impl Engine {
         {
             let mut all = self.backups.all.lock();
             if let Some(b) = all.iter().find(|b| path.starts_with(&b.path)) {
-                let s = if b.path == path { format!("{name} is backed up already.") } else { format!("{name} is backed up already, as part of {}.", b.path.display()) };
+                let s = if b.path == path { format!("{name} is synced already.") } else { format!("{name} is synced already, as part of {}.", b.path.display()) };
                 drop(all);
                 self.backups.go.notify_one();
                 return Err(s);
             }
-            let folder = {
+            if with.is_some_and(|w| all.iter().any(|b| b.folder == w)) {
+                return Err("That folder on the shelf is synced with another one already.".into());
+            }
+            let with = with.filter(|w| self.look(|ix| ix.is_dir(*w) && !ix.in_trash(*w)));
+            let folder = if let Some(w) = with {
+                w
+            } else {
                 let mut c = self.change();
                 let there = crate::model::clean_name(&name).and_then(|n| c.st.index.child(Id::ROOT, &n)).filter(|i| i.is_dir()).map(|i| i.id);
                 match there {
@@ -200,10 +213,10 @@ impl Engine {
                 let files = |n: u32| if n == 1 { "1 file".to_string() } else { format!("{n} files") };
                 if first {
                     self.say(match (r.new, r.there) {
-                        (0, 0) => format!("{name} is backed up from now on."),
-                        (0, _) => format!("{name} is backed up from now on. Everything in it is on the shelf already."),
-                        (n, 0) => format!("Backing up {name}: {}.", files(n)),
-                        (n, t) => format!("Backing up {name}: {}. {} on the shelf already.", files(n), if t == 1 { "1 was".into() } else { format!("{t} were") }),
+                        (0, 0) => format!("{name} is synced from now on: what changes in it goes up by itself."),
+                        (0, _) => format!("{name} is synced from now on. Everything in it is on the shelf already."),
+                        (n, 0) => format!("{name} is synced from now on. {} to go up.", files(n)),
+                        (n, t) => format!("{name} is synced from now on. {} to go up, {t} on the shelf already.", files(n)),
                     });
                 }
             }

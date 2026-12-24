@@ -103,7 +103,7 @@ impl Tree {
 
 impl Files {
     /// What this look calls the place outside all folders.
-    pub(super) fn top_name(&self) -> &'static str {
+    pub(in crate::app) fn top_name(&self) -> &'static str {
         if self.cloud { "All files" } else { "Quick drop" }
     }
 
@@ -283,13 +283,16 @@ impl Files {
                 }
                 let look = show::folder(&l.item);
                 badge(p, pos2(x + 29.0, mid), 21.0, look.0, look.1);
+                if self.is_synced(id) {
+                    sync_mark(p, pos2(x + 29.0, mid), 21.0, if on { t.sel } else if t.dark { mix(t.side, t.rail, 0.5) } else { t.side });
+                }
                 let room = b.right() - x - 52.0;
                 let g = text(p, pos2(x + 46.0, mid), Align2::LEFT_CENTER, &l.item.name, 13.0, if l.deep == 0 { W::M } else { W::N }, if on { Color32::WHITE } else { t.ink }, room);
                 named(&q, &l.item.name);
                 if q.clicked() {
                     self.acts.push(Act::Go(id));
                 }
-                self.folder_menu(&q, &t, &l.item, mounted);
+                self.folder_menu(e, &q, &t, &l.item, mounted);
                 // It may be cut short.
                 if g.width() > room - 18.0 {
                     q.on_hover_text(&l.item.name);
@@ -365,7 +368,7 @@ impl Files {
             for (n, row) in rows[..dirs].iter().enumerate() {
                 let y = y_dirs + (n / nf) as f32 * (FOLDER + GAP);
                 if seen(y, FOLDER) {
-                    self.folder_card(ui, &t, Rect::from_min_size(o + vec2((n % nf) as f32 * (wf + GAP), y), vec2(wf, FOLDER)), row);
+                    self.folder_card(e, ui, &t, Rect::from_min_size(o + vec2((n % nf) as f32 * (wf + GAP), y), vec2(wf, FOLDER)), row);
                 }
             }
             if shown > 0 && seen(y_new, HEAD + CARD) {
@@ -398,7 +401,7 @@ impl Files {
                 let b = Rect::from_min_size(o + vec2((n % nt) as f32 * (wt + GAP), y_files + (n / nt) as f32 * (CARD + GAP)), vec2(wt, CARD));
                 let q = ui.interact(b, EId::unique(("row", row.id)), Sense::click_and_drag());
                 self.card(app, e, ui, &t, b, row, m, &q);
-                self.row_events(ui, &q, &t, row, m);
+                self.row_events(e, ui, &q, &t, row, m);
                 if self.boxed(ui, b) {
                     self.pick_box(ui, &t, b.min + vec2(17.0, 17.0), row.id, &row.name, true);
                 }
@@ -408,7 +411,7 @@ impl Files {
         self.lately = lately;
     }
 
-    fn folder_card(&mut self, ui: &mut Ui, t: &Th, b: Rect, d: &Row) {
+    fn folder_card(&mut self, e: &Engine, ui: &mut Ui, t: &Th, b: Rect, d: &Row) {
         let q = ui.interact(b, EId::unique(("chip", d.id)), Sense::click_and_drag());
         let h = ui.ctx().animate_bool_with_time(q.id, over(ui, b) || q.has_focus(), 0.1);
         let on = self.sel.contains(&d.id);
@@ -420,11 +423,14 @@ impl Files {
         let p = ui.painter();
         p.rect(b, 10.0, if on { t.pick() } else { mix(t.card(), t.ink, h * 0.04) }, Stroke::new(if target { 2.0 } else { 1.0 }, if on || target { t.accent } else { t.edge() }), StrokeKind::Inside);
         badge(p, pos2(b.left() + 31.0, b.center().y), 38.0, d.look.0, d.look.1);
+        if self.is_synced(d.id) {
+            sync_mark(p, pos2(b.left() + 31.0, b.center().y), 38.0, t.card());
+        }
         let x = b.left() + 61.0;
         text(p, pos2(x, b.center().y - 9.0), Align2::LEFT_CENTER, &d.name, 13.0, W::M, t.ink, b.right() - x - if boxed { 32.0 } else { 10.0 });
         let s = if d.parts == 0 { "Empty".into() } else { format!("{}, {}", show::count(d.parts as usize, "file", "files"), show::size(d.size)) };
         text(p, pos2(x, b.center().y + 9.5), Align2::LEFT_CENTER, &s, 12.0, W::N, t.sub, b.right() - x - 10.0);
-        self.row_events(ui, &q, t, d, Marks::default());
+        self.row_events(e, ui, &q, t, d, Marks::default());
         if boxed {
             self.pick_box(ui, t, pos2(b.right() - 17.0, b.top() + 17.0), d.id, &d.name, false);
         }
@@ -438,7 +444,7 @@ impl Files {
         p.rect_filled(b, 10.0, if on { t.pick() } else { mix(t.card(), t.ink, h * 0.04) });
         let pic = Rect::from_min_max(b.min, pos2(b.right(), b.bottom() - 50.0));
         let round = CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 };
-        if row.is_media() {
+        if row.is_media() || row.is_page() {
             self.tile(app, e, ui, t, pic, row, round, false);
         } else {
             p.rect_filled(pic, round, t.soft);

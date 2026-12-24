@@ -1,3 +1,9 @@
+0.3.0
+- Music plays in Teleshelf: a bar at the bottom with play, next, previous and speed. The next track starts by itself.
+- PDFs show their first page.
+- Sort by name, date or size. Each folder remembers it.
+- It's clear now what's copied once and what's kept synced: in Dolphin's menu, when you add a folder, and on the folder itself. A copied folder can be synced later.
+
 0.2.1
 - The guide says what closing the window does with your settings.
 
