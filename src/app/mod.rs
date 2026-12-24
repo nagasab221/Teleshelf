@@ -1,5 +1,6 @@
 //! The window.
 
+mod backdrop;
 mod dialogs;
 mod film;
 #[cfg(target_os = "linux")]
@@ -67,6 +68,16 @@ pub enum Msg {
     /// What came of a change to the account, and what to say.
     Account(Result<(Option<crate::account::Account>, String), String>),
     Say(String),
+    /// The spare channel took the place of the main one.
+    Moved(Settings, Box<Secrets>),
+    /// What the account knows of the settings, if anything.
+    Shared(Option<crate::home::Shared>),
+    /// A picture for behind the files.
+    Behind(Option<Vec<u8>>),
+    /// A channel was found that could be the spare one.
+    Spare(Result<crate::tg::Channel, String>),
+    /// What's safe to delete in a folder here.
+    Safe(Result<crate::engine::Checked, String>),
 }
 
 /// A shelf, freshly opened.
@@ -138,6 +149,12 @@ pub struct App {
     toast: Option<Toast>,
     waiting: Vec<PathBuf>,
     to_back_up: Vec<PathBuf>,
+    /// The settings that go along with the account, as they were last seen,
+    /// and when changes to them are to be sent there.
+    shared: Option<crate::home::Shared>,
+    share_at: Option<Instant>,
+    /// A setting is being changed, with the button still held.
+    unsaved: bool,
     #[cfg(target_os = "linux")]
     dnd: Option<dnd::Dnd>,
     dnd_tried: bool,
@@ -162,7 +179,7 @@ pub fn run(home: Home, rt: &tokio::runtime::Runtime, door: Door, wish: Wish, hid
     let set = home.settings();
     let tray = if set.tray || hidden { tray::Tray::start(post.clone(), rt.handle()) } else { None };
     let mut app = App {
-        t: if set.light { theme::LIGHT } else { theme::DARK },
+        t: theme::of(&set),
         home,
         set,
         rt: rt.handle().clone(),
@@ -179,6 +196,9 @@ pub fn run(home: Home, rt: &tokio::runtime::Runtime, door: Door, wish: Wish, hid
         toast: None,
         waiting: vec![],
         to_back_up: vec![],
+        shared: None,
+        share_at: None,
+        unsaved: false,
         #[cfg(target_os = "linux")]
         dnd: None,
         dnd_tried: false,
@@ -306,8 +326,68 @@ impl App {
     }
 
     fn save(&mut self) {
+        // Changed here, by the person: that's the newest there is.
+        if let (Some(s), Some(old)) = (&self.shelf, &self.shared) {
+            let mut new = self.set.shared(s.engine.spare_channel());
+            if new != *old {
+                self.set.changed = crate::model::now();
+                new.changed = self.set.changed;
+                self.shared = Some(new);
+                self.share_at = Some(Instant::now() + Duration::from_secs(5));
+            }
+        }
         if let Err(e) = self.home.save(&self.set) {
             self.say(format!("The settings couldn't be saved: {e}"));
+        }
+    }
+
+    /// Saves the settings in the account, a little after the last change.
+    fn share(&mut self) {
+        if self.share_at.is_none_or(|a| Instant::now() < a) {
+            return;
+        }
+        self.share_at = None;
+        let Some(s) = &self.shelf else { return };
+        let Some(a) = s.secrets.account.clone() else { return };
+        let l = crate::account::Shelf::new(&s.secrets, self.set.channel, &self.set.channel_title, self.shared.clone());
+        // If it doesn't work now, the next start sees that they're newer here.
+        self.rt.spawn_blocking(move || a.save(&l));
+    }
+
+    /// Asks the account whether another device changed something.
+    fn ask_account(&self) {
+        let Some(a) = self.shelf.as_ref().and_then(|s| s.secrets.account.clone()) else { return };
+        let post = self.post.clone();
+        self.rt.spawn_blocking(move || {
+            if let Ok(s) = a.look() {
+                post.send(Msg::Shared(s.set));
+            }
+        });
+    }
+
+    fn take_shared(&mut self, there: Option<crate::home::Shared>) {
+        let Some(s) = &self.shelf else { return };
+        match there {
+            Some(x) if x.changed > self.set.changed => {
+                self.set.take(&x);
+                let e = s.engine.clone();
+                e.set_limits(self.set.limits.clone());
+                e.set_spare((x.spare.0 != 0 && x.spare.0 != self.set.channel).then(|| x.spare.clone()));
+                self.shared = Some(self.set.shared(e.spare_channel()));
+                self.restyle();
+                self.save();
+            }
+            Some(x) if x.changed == self.set.changed => {}
+            _ => self.share_at = Some(Instant::now()),
+        }
+    }
+
+    /// Puts on the colours that are set.
+    fn restyle(&mut self) {
+        self.t = theme::of(&self.set);
+        if let Some(c) = self.window.lock().as_ref() {
+            theme::style(c, &self.t);
+            c.request_repaint();
         }
     }
 
@@ -330,6 +410,7 @@ impl App {
             }
             self.lock_if_unused();
             self.update_tray();
+            self.share();
         }
     }
 
@@ -482,6 +563,8 @@ impl App {
                 home.keep_login(&key, &tg.login());
             });
         }
+        let spare = o.engine.spare_channel();
+        self.shared = Some(self.set.shared(spare));
         self.shelf = Some(Shelf { engine: o.engine, tg: o.tg, secrets: o.secrets, mount: None, to_open: vec![], mount_problem: None });
         self.screen = Screen::Main(Default::default());
         self.mount();
@@ -490,6 +573,8 @@ impl App {
         let l = std::mem::take(&mut self.to_back_up);
         self.back_up(l);
         self.home.set_menu(self.set.menu);
+        self.restyle();
+        self.ask_account();
     }
 
     fn mount(&mut self) {
@@ -717,6 +802,7 @@ impl App {
                         f.dialog = None;
                         if let Some(x) = &mut self.shelf {
                             x.secrets.account = a;
+                            self.share_at = Some(Instant::now() + Duration::from_secs(2));
                             let (home, secrets, post) = (self.home.clone(), x.secrets.clone(), self.post.clone());
                             self.rt.spawn(async move {
                                 if let Err(e) = home.keep_secrets(&secrets).await {
@@ -737,7 +823,64 @@ impl App {
                 }
             }
             Msg::Say(s) => self.say(s),
+            Msg::Shared(s) => self.take_shared(s),
+            Msg::Moved(set, s) => {
+                self.set = set;
+                self.open_with(*s);
+            }
+            Msg::Behind(Some(b)) => {
+                if let Some(s) = &self.shelf {
+                    if s.engine.set_background(Some(&b)).is_some() {
+                        self.set.back = crate::home::Back::Picture;
+                        self.save();
+                    } else {
+                        self.say("The picture couldn't be kept: is the disk full?");
+                    }
+                }
+            }
+            Msg::Behind(None) => self.say("That picture can't be read."),
+            Msg::Spare(r) => {
+                if let Screen::Main(f) = &mut self.screen {
+                    f.prefs.spare_found(r);
+                }
+            }
+            Msg::Safe(r) => {
+                if let Screen::Main(f) = &mut self.screen {
+                    f.prefs.safe_done(r);
+                }
+            }
         }
+    }
+
+    /// Goes on with the spare channel, as the main one is lost.
+    fn move_to_spare(&mut self) {
+        let Some(mut s) = self.shelf.take() else { return };
+        self.screen = Screen::Opening;
+        self.share_at = None;
+        let (home, post, mut set) = (self.home.clone(), self.post.clone(), self.set.clone());
+        self.rt.spawn(async move {
+            let m = s.mount.take();
+            let _ = tokio::task::spawn_blocking(move || unmount(m, None)).await;
+            if let Some((channel, title, lost)) = s.engine.move_to_spare().await {
+                (set.channel, set.channel_title) = (channel, title);
+                set.changed = crate::model::now();
+                let _ = home.save(&set);
+                post.send(Msg::Say(match lost {
+                    0 => format!("{} is your shelf now.", set.channel_title),
+                    n => format!("{} is your shelf now. {} not been copied in time.", set.channel_title, show::count(n, "file had", "files had")),
+                }));
+            }
+            // Whoever has the old engine lets go of it first.
+            let (secrets, e) = (s.secrets.clone(), Arc::downgrade(&s.engine));
+            drop(s);
+            for _ in 0..100 {
+                if e.strong_count() == 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            post.send(Msg::Moved(set, Box::new(secrets)));
+        });
     }
 
     /// Takes the shelf off this computer.
@@ -817,6 +960,7 @@ impl App {
             self.quit(&ctx);
         }
         self.update_tray();
+        self.share();
         if let Some(g) = &mut self.gfx {
             g.rest(&ctx);
         }
@@ -859,7 +1003,6 @@ impl App {
     }
 
     fn draw_screen(&mut self, ui: &mut egui::Ui, full: egui::Rect) {
-        let ctx = ui.ctx().clone();
         let mut screen = std::mem::replace(&mut self.screen, Screen::Opening);
         match &mut screen {
             Screen::Opening => {
@@ -869,8 +1012,8 @@ impl App {
             Screen::Setup(s) => {
                 s.draw(ui, full, &self.t, &self.rt, &self.post, &self.home);
                 if s.light == self.t.dark {
-                    self.t = if s.light { theme::LIGHT } else { theme::DARK };
-                    theme::style(&ctx, &self.t);
+                    self.set.light = s.light;
+                    self.restyle();
                 }
             }
             Screen::Main(f) => f.draw(self, ui, full),

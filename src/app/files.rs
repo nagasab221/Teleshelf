@@ -1,5 +1,7 @@
 //! The shelf: folders on the left like chats, what's in them on the right.
 
+#[path = "album.rs"]
+mod album;
 #[path = "cloud.rs"]
 mod cloud;
 
@@ -19,6 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
+use album::Part;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Page {
@@ -70,6 +73,8 @@ pub struct Row {
     pub added: i64,
     pub modified: i64,
     pub trashed: i64,
+    /// One of the favourites.
+    pub loved: bool,
     pub sid: Id,
     pub parts: u32,
     pub facts: Facts,
@@ -91,6 +96,7 @@ impl Row {
             added: i.added,
             modified: i.modified,
             trashed: i.trashed,
+            loved: i.pinned && !i.is_dir(),
             sid: c.map_or(Id::ROOT, |c| c.sid),
             parts: c.map_or(0, |c| c.part_count()),
             facts: c.map(|c| c.facts).unwrap_or_default(),
@@ -203,6 +209,15 @@ Pick(Id, bool),
     AddFiles,
     AddFolder,
     Page(Page),
+    /// Among the favourites, or no longer.
+    Love(Vec<Id>, bool),
+    /// Asks for the album.
+    ToAlbum(Vec<Id>),
+    AddTo(Vec<Id>, Id),
+    TakeOut(Vec<Id>, Id),
+    NewAlbum(Vec<Id>),
+    NoAlbum(Id, String),
+    Twins,
 }
 
 /// One piece of the chat, or one line of the wall.
@@ -231,6 +246,7 @@ struct Key2 {
     search: String,
     sort: Option<(u8, bool)>,
     cloud: bool,
+    part: Part,
 }
 
 #[derive(Default)]
@@ -258,6 +274,7 @@ pub struct Files {
     transfers: Vec<Transfer>,
     moving_at: Option<Instant>,
     pub pics: Pictures,
+    back: super::backdrop::Backdrop,
     pub dialog: Option<Dialog>,
     viewer: Option<Viewer>,
     pub prefs: Prefs,
@@ -275,6 +292,11 @@ pub struct Files {
     lately: Vec<Row>,
     /// The speed that's shown, and since when.
     pace: Option<(Instant, f64)>,
+    /// All photos or videos, the favourites, or an album.
+    part: Part,
+    albums: (u64, Vec<album::Short>),
+    /// The month to scroll to.
+    jump: Option<String>,
     /// Scroll all the way down.
     to_newest: bool,
 }
@@ -314,6 +336,7 @@ impl Files {
     pub fn new_window(&mut self) {
         self.drawer = false;
         self.pics.new_window();
+        self.back.new_window();
         self.viewer = None;
         self.sel.clear();
     }
@@ -390,14 +413,10 @@ impl Files {
             }
             if self.page == Page::Prefs {
                 let mut prefs = std::mem::take(&mut self.prefs);
-                prefs.draw(app, &e, ui, main, &mut self.dialog);
+                prefs.draw(app, &e, ui, main, &mut super::prefs::Around { dialog: &mut self.dialog, pics: &mut self.pics, back: &mut self.back, acts: &mut self.acts });
                 self.prefs = prefs;
             } else {
-                if self.cloud {
-                ui.painter().rect_filled(main, 0.0, t.page());
-            } else {
-                paper(ui, main, &t);
-            }
+                self.back.draw(app, &e, ui, main);
                 self.main(app, &e, ui, main);
             }
             if let Some(r) = info {
@@ -439,6 +458,7 @@ impl Files {
 
     fn refresh(&mut self, app: &App, e: &Arc<Engine>, ctx: &egui::Context) {
         let changes = e.changes();
+        self.refresh_albums(e);
         // The folder may be gone.
         if self.at.0 != Id::ROOT && e.look(|ix| !ix.is_dir(self.at.0) || ix.in_trash(self.at.0)) {
             self.at = Id2::default();
@@ -454,7 +474,7 @@ impl Files {
             self.transfers = e.transfers();
             self.moving = self.transfers.iter().filter(|t| t.kind == Way::Up).map(|t| (t.id, t.clone())).collect();
         }
-        let key = Key2 { changes, at: Some(self.at.0), page: self.page, search: self.search.trim().to_lowercase(), cloud: self.cloud, sort: self.sort.map(|(c, d)| (c as u8, d)) };
+        let key = Key2 { changes, at: Some(self.at.0), page: self.page, search: self.search.trim().to_lowercase(), cloud: self.cloud, part: self.part, sort: self.sort.map(|(c, d)| (c as u8, d)) };
         let same_place = Key2 { changes: self.key.changes, ..key.clone() } == self.key;
         // Large folders aren't gone through again at every step of an upload.
         let pause = Duration::from_millis((self.rows.len() / 40).min(700) as u64);
@@ -506,6 +526,7 @@ impl Files {
 
     fn collect(&self, e: &Engine, k: &Key2, view: View) -> Vec<Row> {
         let sums = self.sums.lock().clone();
+        let in_album = if matches!(k.part, Part::Album(_)) { e.albums() } else { vec![] };
         let mut rows: Vec<Row> = e.peek(|p| {
             let ix = p.index();
             if !k.search.is_empty() {
@@ -527,6 +548,11 @@ impl Files {
                     // At the top, the folders are on the left already.
                     ix.children(at).filter(|i| if k.cloud { !hidden(i) } else { !(at == Id::ROOT && i.is_dir()) }).map(|i| Row::new(p, i, false)).collect()
                 }
+                Page::Only(Pile::Photos | Pile::Video) if matches!(k.part, Part::Album(_)) => {
+                    let Part::Album(id) = k.part else { return vec![] };
+                    in_album.iter().find(|a| a.id == id).map_or(vec![], |a| a.files.iter().filter_map(|f| ix.get(*f)).filter(|i| i.trashed == 0 && !ix.in_trash(i.id)).map(|i| Row::new(p, i, true)).collect())
+                }
+                Page::Only(pile @ (Pile::Photos | Pile::Video)) if k.part == Part::Loved => ix.all().filter(|i| i.pinned && !i.is_dir() && i.trashed == 0 && pile.has(media::kind(&i.name)) && !ix.in_trash(i.id)).map(|i| Row::new(p, i, true)).collect(),
                 Page::Only(pile) => ix.all().filter(|i| !i.is_dir() && i.trashed == 0 && pile.has(media::kind(&i.name)) && !ix.in_trash(i.id)).map(|i| Row::new(p, i, true)).collect(),
                 Page::Recent => return newest(p, 1000),
                 Page::Trash => ix.trash().map(|i| Row::new(p, i, true)).collect(),
@@ -582,7 +608,15 @@ impl Files {
                     self.scroll_to = Some(id);
                 }
             }
+            Act::Twins => {
+                self.act(app, e, Act::Page(Page::Prefs));
+                self.prefs.at = super::prefs::At::Twins;
+            }
+            Act::NoAlbum(id, name) => self.dialog = Some(Dialog::Sure(super::dialogs::Sure::NoAlbum(id, name))),
+            Act::Love(..) | Act::ToAlbum(_) | Act::AddTo(..) | Act::TakeOut(..) | Act::NewAlbum(_) => self.act_album(app, e, a),
             Act::Page(p) => {
+                self.part = Part::All;
+                self.prefs.at = Default::default();
                 self.page = p;
                 self.search.clear();
                 self.sel.clear();
@@ -869,8 +903,7 @@ impl Files {
             let turned = switch_at(ui, &t, pos2(b.right() - 20.0, b.center().y), "Night mode", &mut dark).changed();
             if turned || q.clicked() {
                 app.set.light = t.dark;
-                app.t = if app.set.light { LIGHT } else { DARK };
-                style(ui.ctx(), &app.t);
+                app.restyle();
                 app.save();
             }
             if r.bottom() - 52.0 > b.bottom() {
@@ -1086,6 +1119,9 @@ impl Files {
         if shelf && view != View::List && !(self.cloud && view == View::Chat) {
             body.min.y += self.chips(e, ui, body, &t);
         }
+        if self.is_media_page() {
+            body.min.y += self.parts(ui, body, &t);
+        }
         // Somewhere empty: let go of what's chosen.
         let back = ui.interact(body, EId::unique("behind"), Sense::click());
         if back.clicked() {
@@ -1131,6 +1167,8 @@ impl Files {
         } else {
             match self.page {
                 Page::Trash => (Ic::Trash, "The trash is empty", "What you delete stays here for a while."),
+                Page::Only(_) if self.part == Part::Loved => (Ic::Heart, "No favourites yet", "Right-click a photo or video, or use the heart when it's open."),
+                Page::Only(_) if self.album().is_some() => (Ic::Photo, "Nothing in this album yet", "Choose photos or videos and click Add to album, or drop them on its name."),
                 Page::Only(_) => (Ic::Search, "None yet", "Files of this kind show up here, wherever they are on the shelf."),
                 _ if self.rows.is_empty() => (Ic::Up, "Nothing in here yet", "Drop files or folders anywhere on this window."),
                 _ => (Ic::Folder, "Only folders in here", "Choose one above."),
@@ -1236,6 +1274,9 @@ impl Files {
                 }
             }
         }
+        if self.view(app) == View::Wall {
+            self.wall_buttons(ui, &t, &mut place);
+        }
         if self.page == Page::Trash && !self.rows.is_empty() {
             let b = place(wide(ui, "Empty the trash"));
             if button_at(ui, &t, b.shrink2(vec2(0.0, 1.0)), "Empty the trash", Kind::Danger, true).clicked() {
@@ -1296,7 +1337,7 @@ impl Files {
             let name = match self.page {
                 _ if searching => format!("Search for “{}”", self.search.trim()),
                 Page::Shelf => chain.first().map_or(self.top_name().into(), |c| c.1.clone()),
-                Page::Only(p) => p.name().into(),
+                Page::Only(p) => self.album().map_or(p.name().into(), |a| a.1.clone()),
                 Page::Recent => "Recent".into(),
                 Page::Trash => "Trash".into(),
                 Page::Transfers => "Transfers".into(),
@@ -1346,7 +1387,15 @@ impl Files {
         if let ([one], false) = (&ids[..], trash) {
             all.push(("Open", Ic::Eye, Act::Open(*one)));
         }
-        let narrow = r.width() < 560.0;
+        if self.is_media_page() && !ids.is_empty() {
+            all.push(match self.album() {
+                Some(a) => ("Take out", Ic::Close, Act::TakeOut(ids.clone(), a.0)),
+                None => ("Add to album", Ic::Photo, Act::ToAlbum(ids.clone())),
+            });
+            let on = !self.rows.iter().filter(|r| self.sel.contains(&r.id)).all(|r| r.loved);
+            all.push((if on { "Favourite" } else { "No favourite" }, Ic::Heart, Act::Love(ids.clone(), on)));
+        }
+        let narrow = r.width() < if self.is_media_page() { 800.0 } else { 560.0 };
         for (label, i, a) in all {
             let c = if label.starts_with("Delete") { t.danger } else { t.link };
             let w = if narrow { 36.0 } else { line(ui.painter(), label, 13.0, W::M, c, 200.0).size().x + 44.0 };
@@ -1558,7 +1607,7 @@ impl Files {
                     }
                     What::File(i) => self.file_bubble(ui, &t, at(w), &rows[*i], marks[&rows[*i].id], last),
                     What::One(i, size) => self.media_bubble(app, e, ui, &t, at(size.x), &rows[*i], marks[&rows[*i].id]),
-                    What::Album(l) => self.album(app, e, ui, &t, at(MEDIA.min(w)), l, &rows, &marks),
+                    What::Album(l) => self.album_bubble(app, e, ui, &t, at(MEDIA.min(w)), l, &rows, &marks),
                     _ => {}
                 }
             }
@@ -1668,6 +1717,7 @@ impl Files {
         let (one, trash) = (ids.len() == 1, self.page == Page::Trash);
         let elsewhere = !matches!(self.page, Page::Shelf) || !self.search.trim().is_empty();
         let moving = self.moving.get(&r.id).map(|x| x.state.clone());
+        let album = self.album().map(|a| a.0);
         q.context_menu(|ui| {
             if trash {
                 if item(ui, t, Ic::Undo, "Put back") {
@@ -1701,6 +1751,20 @@ impl Files {
                         }
                     }
                     None => {}
+                }
+                gap(ui, t);
+            }
+            if r.is_media() {
+                if item(ui, t, Ic::Heart, if r.loved { "Remove from favourites" } else { "Add to favourites" }) {
+                    a = Some(Act::Love(ids.clone(), !r.loved));
+                }
+                if item(ui, t, Ic::Photo, "Add to album…") {
+                    a = Some(Act::ToAlbum(ids.clone()));
+                }
+                if let Some(x) = album
+                    && item(ui, t, Ic::Close, "Take out of this album")
+                {
+                    a = Some(Act::TakeOut(ids.clone(), x));
                 }
                 gap(ui, t);
             }
@@ -1828,6 +1892,11 @@ impl Files {
                 text(p, b.center(), Align2::CENTER_CENTER, &s, 11.5, W::M, Color32::WHITE, 90.0);
             }
         }
+        if row.loved {
+            let c = pos2(r.right() - 15.0, r.bottom() - 15.0);
+            p.circle_filled(c, 10.0, Color32::from_black_alpha(130));
+            heart(p, c, 11.0, true, Color32::from_rgb(0xff, 0x6b, 0x7d));
+        }
         if let Some(x) = self.moving.get(&row.id)
             && x.state == Going2::Now
         {
@@ -1879,7 +1948,7 @@ impl Files {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn album(&mut self, app: &App, e: &Arc<Engine>, ui: &mut Ui, t: &Th, r: Rect, l: &[usize], rows: &[Row], marks: &HashMap<Id, Marks>) {
+    fn album_bubble(&mut self, app: &App, e: &Arc<Engine>, ui: &mut Ui, t: &Th, r: Rect, l: &[usize], rows: &[Row], marks: &HashMap<Id, Marks>) {
         let lines = album_lines(l.len());
         let h = (r.height() + 3.0) / lines.len() as f32;
         let places: Vec<(usize, usize, usize)> = lines.iter().enumerate().flat_map(|(y, k)| (0..*k).map(move |x| (y, x, *k))).collect();
@@ -1918,7 +1987,7 @@ impl Files {
 
     fn list(&mut self, app: &mut App, e: &Arc<Engine>, ui: &mut Ui, r: Rect) {
         let t = app.t;
-        ui.painter().rect_filled(r, 0.0, t.bg);
+        ui.painter().rect_filled(r, 0.0, app.ground(t.bg));
         let trash = self.page == Page::Trash;
         let wide = r.width() > 560.0;
         // A narrow one leaves the room to the names.
@@ -2084,7 +2153,7 @@ impl Files {
 
     fn wall(&mut self, app: &mut App, e: &Arc<Engine>, ui: &mut Ui, r: Rect) {
         let t = app.t;
-        ui.painter().rect_filled(r, 0.0, t.bg);
+        ui.painter().rect_filled(r, 0.0, app.ground(t.bg));
         let w = r.width() - 24.0;
         let key = (self.turn, View::Wall, w as i32);
         if self.cells_for != key {
@@ -2097,7 +2166,11 @@ impl Files {
         c.set_clip_rect(r.intersect(ui.clip_rect()));
         let cells = std::mem::take(&mut self.cells);
         let rows = std::mem::take(&mut self.rows);
-        egui::ScrollArea::vertical().id_salt(("wall", self.at.0, format!("{:?}", self.page))).auto_shrink(false).show_viewport(&mut c, |ui, vp| {
+        let mut area = egui::ScrollArea::vertical().id_salt(("wall", self.at.0, format!("{:?}{:?}", self.page, self.part))).auto_shrink(false);
+        if let Some(c) = self.jump.take().and_then(|m| cells.iter().find(|c| matches!(&c.what, What::Head(s) if *s == m))) {
+            area = area.vertical_scroll_offset((c.y - 6.0).max(0.0));
+        }
+        area.show_viewport(&mut c, |ui, vp| {
             ui.set_height(total);
             let o = ui.min_rect().min + vec2(12.0, 0.0);
             if let Some(id) = self.scroll_to.take()
@@ -2154,7 +2227,7 @@ impl Files {
 
     fn transfers(&mut self, app: &mut App, _e: &Arc<Engine>, ui: &mut Ui, r: Rect) {
         let t = app.t;
-        ui.painter().rect_filled(r, 0.0, t.bg);
+        ui.painter().rect_filled(r, 0.0, app.ground(t.bg));
         if self.transfers.is_empty() {
             let c = r.center() - vec2(0.0, 24.0);
             ui.painter().circle_filled(c - vec2(0.0, 30.0), 34.0, mix(t.bg, t.accent, 0.14));
@@ -2436,7 +2509,7 @@ impl Files {
             if let Some(to) = self.drop_on
                 && !l.contains(&to)
             {
-                self.acts.push(Act::MoveTo(l, to));
+                self.acts.push(if self.albums.1.iter().any(|a| a.0 == to) { Act::AddTo(l, to) } else { Act::MoveTo(l, to) });
             }
             return;
         }
@@ -2459,6 +2532,13 @@ impl Files {
         icon(&p, Ic::Up, r.center() - vec2(0.0, 30.0), 44.0, t.link);
         let name = e.look(|ix| ix.get(self.folder()).map(|i| i.name.clone())).unwrap_or(self.top_name().into());
         text(&p, r.center() + vec2(0.0, 16.0), Align2::CENTER_CENTER, &format!("Let go to add to {name}"), 17.0, W::M, t.ink, r.width() - 60.0);
+    }
+
+    pub fn let_go(&mut self) {
+        self.sel.clear();
+    }
+    pub fn drop_album(&mut self, e: &Engine, id: Id) {
+        e.delete_album(id);
     }
 
     pub fn push(&mut self, a: Act) {
@@ -2609,6 +2689,20 @@ fn wrapped(p: &Painter, s: &str, size: f32, w: W, c: Color32, width: f32, lines:
     job.wrap.max_rows = lines;
     job.wrap.break_anywhere = !s.contains(' ');
     p.layout_job(job)
+}
+
+/// A heart, filled or only its line.
+pub fn heart(p: &Painter, c: egui::Pos2, size: f32, full: bool, ink: Color32) {
+    if full {
+        // Two balls and what's below them.
+        let k = size / 24.0;
+        for x in [-4.6, 4.6] {
+            p.circle_filled(c + vec2(x, -3.2) * k, 5.6 * k, ink);
+        }
+        p.add(egui::Shape::convex_polygon(vec![c + vec2(-9.4, -0.6) * k, c + vec2(0.0, -4.0) * k, c + vec2(9.4, -0.6) * k, c + vec2(0.0, 9.6) * k], ink, Stroke::NONE));
+    } else {
+        icon(p, Ic::Heart, c, size, ink);
+    }
 }
 
 pub fn bar(p: &Painter, r: Rect, share: f32, t: &Th) {

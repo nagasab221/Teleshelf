@@ -11,7 +11,9 @@ use std::sync::Arc;
 use zeroize::{Zeroize, Zeroizing};
 
 pub enum Dialog {
-    NewFolder { parent: Id, name: String, fresh: bool },
+    /// Also an album, then with what goes into it.
+    NewFolder { parent: Id, name: String, fresh: bool, with: Vec<Id> },
+    ToAlbum { ids: Vec<Id> },
     Rename { id: Id, name: String, fresh: bool },
     Look { id: Id, name: String, look: (u8, u8) },
     Purge { ids: Vec<Id> },
@@ -22,6 +24,18 @@ pub enum Dialog {
     Account(AccountForm),
     Passcode(super::lock::Form),
     Guide { page: usize },
+    /// Something that's better asked about first.
+    Sure(Sure),
+}
+
+pub enum Sure {
+    /// So many files, this large, from a folder to this computer's trash.
+    TrashHere(usize, u64),
+    /// To the spare channel of this name, where so many parts are missing.
+    ToSpare(String, usize),
+    NoSpare(String),
+    /// An album with this name.
+    NoAlbum(Id, String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -71,7 +85,7 @@ impl AccountForm {
         }
         self.busy = true;
         self.problem = None;
-        let mine = Shelf::new(&s.secrets, app.set.channel, &app.set.channel_title);
+        let mut mine = Shelf::new(&s.secrets, app.set.channel, &app.set.channel_title, app.shared.clone());
         let (doing, now, post) = (self.doing, s.secrets.account.clone(), app.post.clone());
         let (a, b) = (Zeroizing::new(self.a.clone()), Zeroizing::new(self.b.clone()));
         app.rt.spawn_blocking(move || {
@@ -80,7 +94,14 @@ impl AccountForm {
                 (Doing::LogIn, _) => match Account::log_in(&name, &a) {
                     Ok((_, there)) if there.key != mine.key => return post.send(Msg::Account(Err("This account opens another shelf. Sign up with another username for this one.".into()))),
                     // This computer's are known to work.
-                    Ok((a, _)) => a.save(&mine).map(|_| (Some(a), format!("Logged in as {name}."))),
+                    Ok((a, there)) => {
+                        // But how things look may be newer there.
+                        if there.set.as_ref().map(|s| s.changed) > mine.set.as_ref().map(|s| s.changed) {
+                            mine.set = there.set;
+                            post.send(Msg::Shared(mine.set.clone()));
+                        }
+                        a.save(&mine).map(|_| (Some(a), format!("Logged in as {name}.")))
+                    }
                     Err(e) => Err(e),
                 },
                 (Doing::Password, Some(now)) => now.change_password(&a, &b, &mine).map(|a| (Some(a), "The password is changed. Your other devices stay open.".into())),
@@ -102,7 +123,10 @@ impl Dialog {
         Dialog::Account(AccountForm { doing, name: name.unwrap_or_default(), a: String::new(), b: String::new(), fresh: true, busy: false, problem: None })
     }
     pub fn new_folder(parent: Id) -> Dialog {
-        Dialog::NewFolder { parent, name: String::new(), fresh: true }
+        Dialog::NewFolder { parent, name: String::new(), fresh: true, with: vec![] }
+    }
+    pub fn new_album(with: Vec<Id>) -> Dialog {
+        Dialog::NewFolder { parent: Id::ALBUMS, name: String::new(), fresh: true, with }
     }
     pub fn rename(id: Id, name: String) -> Dialog {
         Dialog::Rename { id, name, fresh: true }
@@ -126,11 +150,13 @@ impl Dialog {
             Dialog::NewFolder { .. } | Dialog::Rename { .. } => vec2(380.0, 158.0),
             Dialog::Look { .. } => vec2(388.0, 284.0),
             Dialog::Purge { .. } => vec2(400.0, 160.0),
+            Dialog::ToAlbum { .. } => vec2(360.0, (134.0 + 36.0 * e.albums().len() as f32).min(full.height() - 80.0).min(430.0)),
             Dialog::MoveTo { .. } => vec2(420.0, (full.height() - 80.0).min(460.0)),
             Dialog::Key { .. } => vec2(480.0, 214.0),
             Dialog::Leave => vec2(430.0, 196.0),
             Dialog::Account(a) => vec2(430.0, match a.doing { Doing::SignUp => 392.0, Doing::LogIn | Doing::Password => 326.0, Doing::Delete => 270.0 }),
             Dialog::Passcode(p) => vec2(480.0, p.tall),
+            Dialog::Sure(s) => vec2(430.0, if let Sure::ToSpare(..) = s { 214.0 } else { 178.0 }),
             Dialog::Guide { .. } => vec2((full.width() - 60.0).min(640.0), (full.height() - 60.0).min(640.0)),
         };
         let mut stay = true;
@@ -165,11 +191,12 @@ impl Dialog {
             (button_at(ui, &t, a, go, kind, on).clicked(), stop)
         };
         let making = matches!(self, Dialog::NewFolder { .. });
+        let album = matches!(self, Dialog::NewFolder { parent: Id::ALBUMS, .. });
         match self {
             Dialog::NewFolder { name, fresh, .. } | Dialog::Rename { name, fresh, .. } => {
                 let new = *fresh;
                 let id = EId::unique("dialog name");
-                title(ui, if making { "New folder" } else { "Rename" });
+                title(ui, if album { "New album" } else if making { "New folder" } else { "Rename" });
                 let b = Rect::from_min_size(c.min + vec2(0.0, 30.0), vec2(c.width(), 36.0));
                 field(ui, &t, b, id, name, Field { hint: "Name", ..Default::default() });
                 if new {
@@ -185,6 +212,19 @@ impl Dialog {
                 let (go, stop) = buttons(ui, if making { "Make" } else { "Rename" }, Kind::Main, good);
                 if (go || enter) && good {
                     match self {
+                        Dialog::NewFolder { parent: Id::ALBUMS, name, with, .. } => {
+                            let Some(id) = e.new_album(name) else {
+                                app.say("There's an album with that name, or it can't be used.");
+                                return true;
+                            };
+                            if with.is_empty() {
+                                app.say(format!("Made the album {}", name.trim()));
+                            } else {
+                                e.add_to_album(id, with);
+                                app.say(format!("Added to {}", name.trim()));
+                                f.let_go();
+                            }
+                        }
                         Dialog::NewFolder { parent, name, .. } => {
                             if e.new_folder(*parent, name).is_none() {
                                 app.say("That name can't be used.");
@@ -242,6 +282,40 @@ impl Dialog {
                 if go {
                     let (e2, ids) = (e.clone(), std::mem::take(ids));
                     app.rt.spawn_blocking(move || e2.purge(&ids));
+                    return false;
+                }
+                !stop
+            }
+            Dialog::ToAlbum { ids } => {
+                title(ui, "Add to album");
+                let area = Rect::from_min_max(pos2(r.left() + 10.0, c.top() + 26.0), pos2(r.right() - 10.0, c.bottom() - 40.0));
+                let mut u = ui.new_child(egui::UiBuilder::new().max_rect(area));
+                u.set_clip_rect(area);
+                let mut to = None;
+                egui::ScrollArea::vertical().id_salt("to album").auto_shrink(false).show(&mut u, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for a in e.albums() {
+                        let (b, q) = ui.allocate_exact_size(vec2(area.width(), 36.0), Sense::click());
+                        named(&q, &a.name);
+                        if q.hovered() || q.has_focus() {
+                            ui.painter().rect_filled(b, 8.0, t.ink.gamma_multiply(0.06));
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        icon(ui.painter(), Ic::Photo, pos2(b.left() + 21.0, b.center().y), 19.0, t.sub);
+                        let n = text(ui.painter(), pos2(b.right() - 12.0, b.center().y), Align2::RIGHT_CENTER, &show::number(a.files.len()), 12.5, W::N, t.sub, 60.0);
+                        text(ui.painter(), pos2(b.left() + 42.0, b.center().y), Align2::LEFT_CENTER, &a.name, 13.5, W::M, t.ink, n.left() - b.left() - 52.0);
+                        if q.clicked() {
+                            to = Some(a.id);
+                        }
+                    }
+                });
+                if let Some(to) = to {
+                    f.push(Act::AddTo(std::mem::take(ids), to));
+                    return false;
+                }
+                let (go, stop) = buttons(ui, "New album…", Kind::Soft, true);
+                if go {
+                    f.push(Act::NewAlbum(std::mem::take(ids)));
                     return false;
                 }
                 !stop
@@ -439,6 +513,35 @@ impl Dialog {
                     true
                 }
             },
+            Dialog::Sure(s) => {
+                let (head, words, label) = match s {
+                    Sure::TrashHere(n, size) => (format!("Move {} to this PC's trash?", show::count(*n, "file", "files")), format!("{} were found on the shelf, byte for byte. They're looked at once more before they go, and any that changed stay. Until you empty the trash, you can put them back.", show::size(*size)), "Move to the trash"),
+                    Sure::ToSpare(name, left) => (
+                        format!("Make {name} your shelf?"),
+                        if *left > 0 { format!("{} still missing there, and the files they belong to would be lost to this shelf. Only do this if your main channel is gone.", show::count(*left, "part is", "parts are")) } else { "Everything has been copied there. Teleshelf uses only that channel from then on, and leaves the main one as it is. You then need a new spare one.".into() },
+                        "Go on with it",
+                    ),
+                    Sure::NoSpare(name) => (format!("Stop copying to {name}?"), "What's there stays, but nothing new follows. You can delete the channel in Telegram.".into(), "Stop copying"),
+                    Sure::NoAlbum(_, name) => (format!("Delete the album {name}?"), "Only the album goes. The photos and videos in it stay on the shelf.".into(), "Delete the album"),
+                };
+                title(ui, &head);
+                para(ui.painter(), c.min + vec2(0.0, 28.0), &words, 13.5, W::N, t.sub, c.width());
+                let (go, stop) = buttons(ui, label, Kind::Danger, true);
+                if go {
+                    match s {
+                        Sure::TrashHere(..) => f.prefs.trash_here(app, e),
+                        Sure::ToSpare(..) => app.move_to_spare(),
+                        Sure::NoSpare(_) => {
+                            e.set_spare(None);
+                            f.prefs.spare_changed();
+                            app.save();
+                        }
+                        Sure::NoAlbum(id, _) => f.drop_album(e, *id),
+                    }
+                    return false;
+                }
+                !stop
+            }
             Dialog::Leave => {
                 let user = app.shelf.as_ref().and_then(|s| s.secrets.account.as_ref()).map(|a| a.name.clone());
                 title(ui, if user.is_some() { "Log out on this PC?" } else { "Remove the shelf from this PC?" });

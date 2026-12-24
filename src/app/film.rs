@@ -139,6 +139,10 @@ impl Film {
         let s = self.player.state();
         format!("film {}x{} at {:.2} of {:.2} ahead {:.1} {}{}{}{} with {:?} sound {} {:?}", s.width, s.height, s.at, s.length, s.ahead, if s.loaded { "loaded " } else { "" }, if s.paused { "paused " } else { "" }, if s.waiting { "waiting " } else { "" }, if s.ended { "ended " } else { "" }, s.helper, s.sound, s.problem)
     }
+    /// Where it is, in seconds.
+    pub fn at(&self) -> f64 {
+        self.player.state().at
+    }
     pub fn playing(&self) -> bool {
         let s = self.player.state();
         s.loaded && !s.paused && !s.ended && s.problem.is_none()

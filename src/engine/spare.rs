@@ -77,6 +77,11 @@ impl Engine {
         self.tell();
     }
 
+    /// Its number and name, 0 for none.
+    pub fn spare_channel(&self) -> (i64, String) {
+        self.spare().map(|s| (s.channel, s.title)).unwrap_or_default()
+    }
+
     pub fn spare_state(&self) -> Option<SpareState> {
         let s = self.spare()?;
         let copies = self.copies();

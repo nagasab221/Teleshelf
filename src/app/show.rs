@@ -127,6 +127,14 @@ pub fn month(ms: i64) -> String {
     format!("{} {}", LONG[d.month as usize], d.year)
 }
 
+pub fn short_month(m: u8) -> &'static str {
+    MONTHS[m as usize % 12]
+}
+/// As [`month`] says it.
+pub fn long_month(year: i32, m: u8) -> String {
+    format!("{} {year}", LONG[m as usize % 12])
+}
+
 /// As short as can be: "14:02", "Wed", "12 Dec", "2025".
 pub fn brief(ms: i64, now: i64) -> String {
     let (d, n) = (local(ms), local(now));

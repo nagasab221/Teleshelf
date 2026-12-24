@@ -114,6 +114,8 @@ pub struct Setup {
     menu: bool,
     look: Look,
     pub light: bool,
+    /// What the account knew of the settings.
+    shared: Option<crate::home::Shared>,
     cache: String,
     tray: bool,
     autostart: bool,
@@ -204,6 +206,7 @@ impl Setup {
             menu: set.menu,
             look: set.look,
             light: set.light,
+            shared: None,
             cache: format!("{}", set.limits.cache / 1_000_000_000),
             tray: set.tray,
             autostart: set.autostart,
@@ -406,6 +409,12 @@ impl Setup {
         self.api_ok = Some((s.api_id, s.api_hash.clone()));
         self.known = Some(s.channel);
         self.typed = s.key.clone();
+        if let Some(x) = &s.set {
+            let mut set = Settings::default();
+            set.take(x);
+            (self.look, self.light) = (set.look, set.light);
+        }
+        self.shared = s.set.clone();
         if let Some(k) = RecoveryKey::parse(&s.key) {
             self.key = k;
         }
@@ -481,7 +490,7 @@ impl Setup {
             return self.problem = Some("The two passwords aren't the same.".into());
         }
         let (Some((api_id, api_hash)), Some(c)) = (self.api_ok.clone(), self.channel.clone()) else { return self.go(Page::Api) };
-        let s = Shelf::new(&Secrets { api_id, api_hash, bot_token: self.token.clone(), key: self.key.bytes(), account: None, lock: None }, c.id, &c.title);
+        let s = Shelf::new(&Secrets { api_id, api_hash, bot_token: self.token.clone(), key: self.key.bytes(), account: None, lock: None }, c.id, &c.title, None);
         let pass = Zeroizing::new(self.pass.clone());
         self.run(rt, post, |turn| async move {
             let r = tokio::task::spawn_blocking(move || Account::sign_up(&name, &pass, &s)).await.unwrap_or(Err(account::Oops::Server));
@@ -642,6 +651,10 @@ impl Setup {
     fn finish(&mut self, rt: &tokio::runtime::Handle, post: &Post, home: &Home) {
         let (Some((api_id, api_hash)), Some(tg), Some(c)) = (self.api_ok.clone(), self.tg.clone(), self.channel.clone()) else { return self.go(Page::Api) };
         let mut set = home.settings();
+        let spare = self.shared.as_ref().map(|s| s.spare.clone()).filter(|s| s.0 != c.id).unwrap_or_default();
+        if let Some(s) = &self.shared {
+            set.take(s);
+        }
         set.channel = c.id;
         set.channel_title = c.title;
         set.bot = tg.me.lock().clone();
@@ -663,13 +676,14 @@ impl Setup {
                 // It may have been entered anew. If it can't be saved now, the
                 // shelf opens all the same.
                 if let Some(a) = secrets.account.clone() {
-                    let s = Shelf::new(&secrets, set.channel, &set.channel_title);
+                    let s = Shelf::new(&secrets, set.channel, &set.channel_title, Some(set.shared(spare.clone())));
                     let _ = tokio::task::spawn_blocking(move || a.save(&s)).await;
                 }
                 // The login that's there is used, instead of a new one.
                 home.keep_login(&secrets.recovery(), &tg.login());
                 tg.close();
                 let (engine, tg) = home.open(&set, &secrets)?;
+                engine.set_spare((spare.0 != 0).then_some(spare));
                 anyhow::Ok(Box::new((Opened { engine, tg, secrets }, set)))
             }
             .await;

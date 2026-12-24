@@ -1,6 +1,6 @@
 //! Looking at pictures, over the whole window.
 
-use super::files::{Act, play};
+use super::files::{Act, heart, play};
 use super::film::Film;
 use super::pictures::{Pictures, unpack};
 use super::theme::*;
@@ -26,6 +26,10 @@ pub struct Viewer {
     film: Option<Film>,
     /// Films begin by themselves once they're opened.
     start: bool,
+    /// The small version of it is playing.
+    small: bool,
+    /// Which of the two is wanted, once it was said.
+    want_small: Option<bool>,
     /// The window fills the screen because of the film.
     wide: bool,
 }
@@ -53,7 +57,7 @@ const MOST: u32 = 4096;
 impl Viewer {
     pub fn new(ids: Vec<Id>, id: Id) -> Viewer {
         let at = ids.iter().position(|i| *i == id).unwrap_or(0);
-        Viewer { ids, at, full: vec![], asked: vec![], zoom: 1.0, off: Vec2::ZERO, since: Instant::now(), film: None, start: true, wide: false }
+        Viewer { ids, at, full: vec![], asked: vec![], zoom: 1.0, off: Vec2::ZERO, since: Instant::now(), film: None, start: true, wide: false, small: false, want_small: None }
     }
 
     pub fn got(&mut self, ctx: &egui::Context, id: Id, img: Option<egui::ColorImage>) {
@@ -117,6 +121,7 @@ impl Viewer {
         self.at = (self.at as i64 + by).clamp(0, self.ids.len() as i64 - 1) as usize;
         // One film after another.
         self.start = self.film.take().is_some();
+        self.want_small = None;
         self.zoom = 1.0;
         self.off = Vec2::ZERO;
     }
@@ -132,7 +137,12 @@ impl Viewer {
     /// False if it can't be done here.
     fn play(&mut self, app: &mut App, e: &Arc<Engine>, ui: &Ui, id: Id, at: f64) -> bool {
         self.film = None;
-        match Film::new(app, e, ui.ctx(), id, at) {
+        // The small one loads in time on any line, so it's first, unless
+        // the original needn't be loaded.
+        let (have, size) = e.here(id);
+        let small = e.small_of(id).filter(|_| self.want_small.unwrap_or(have < size));
+        self.small = small.is_some();
+        match Film::new(app, e, ui.ctx(), small.unwrap_or(id), at) {
             Ok(f) => {
                 self.film = Some(f);
                 true
@@ -175,9 +185,16 @@ impl Viewer {
                 stay = false;
             }
         }
-        let (wide, _) = film.controls(app, e, ui, &t, full, &bg, None);
+        let two = e.small_of(id).is_some();
+        let (wide, other) = film.controls(app, e, ui, &t, full, &bg, two.then_some(("Original", !self.small)));
+        let at = film.at();
         let shown = film.shown;
         self.film = Some(film);
+        if other {
+            self.want_small = Some(!self.small);
+            self.play(app, e, ui, id, at);
+            return true;
+        }
         if wide {
             let on = !self.wide;
             self.widen(ui.ctx(), on);
@@ -198,7 +215,10 @@ impl Viewer {
                 acts.push(Act::Outside(id));
                 stay = false;
             }
-            text(ui.painter(), pos2(full.left() + 18.0, full.top() + 27.0), Align2::LEFT_CENTER, name, 14.0, W::M, Color32::WHITE, full.width() - 160.0);
+            if self.love(e, ui, at(4.0), id) {
+                acts.push(Act::Love(vec![id], !loved(e, id)));
+            }
+            text(ui.painter(), pos2(full.left() + 18.0, full.top() + 27.0), Align2::LEFT_CENTER, name, 14.0, W::M, Color32::WHITE, full.width() - 200.0);
             for (by, i, tip, x, on) in [(-1, Ic::Prev, "Previous", full.left() + 34.0, self.at > 0), (1, Ic::Next, "Next", full.right() - 34.0, self.at + 1 < self.ids.len())] {
                 let b = Rect::from_center_size(pos2(x, full.center().y), vec2(44.0, 44.0));
                 if on {
@@ -216,6 +236,16 @@ impl Viewer {
             self.widen(ui.ctx(), false);
         }
         stay
+    }
+
+    /// The heart. True when it's clicked.
+    fn love(&self, e: &Engine, ui: &mut Ui, r: Rect, id: Id) -> bool {
+        let on = loved(e, id);
+        let q = icon_button(ui, &DARK, r, Ic::Heart, if on { "Remove from favourites" } else { "Add to favourites" }, if on { Color32::TRANSPARENT } else { Color32::WHITE });
+        if on {
+            heart(ui.painter(), r.center(), 20.0, true, Color32::from_rgb(0xff, 0x6b, 0x7d));
+        }
+        q.clicked()
     }
 
     /// Whether it stays open.
@@ -350,6 +380,10 @@ impl Viewer {
             acts.push(Act::Find(id));
             stay = false;
         }
+        right -= 38.0;
+        if self.love(e, ui, Rect::from_min_size(pos2(right, head.top() + 9.0), vec2(36.0, 36.0)), id) {
+            acts.push(Act::Love(vec![id], !item.pinned));
+        }
         let x = head.left() + 18.0;
         text(ui.painter(), pos2(x, head.top() + 19.0), Align2::LEFT_CENTER, &item.name, 14.0, W::M, t.ink, right - x - 20.0);
         let mut s = format!("{}, {}", show::full(item.modified), show::size(c.size));
@@ -381,8 +415,12 @@ impl Viewer {
     }
 }
 
+fn loved(e: &Engine, id: Id) -> bool {
+    e.look(|ix| ix.get(id).is_some_and(|i| i.pinned))
+}
+
 /// Kinds our own reader doesn't know, such as HEIC and AVIF.
-fn other(b: &[u8]) -> Option<egui::ColorImage> {
+pub fn other(b: &[u8]) -> Option<egui::ColorImage> {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let mut c = Command::new("ffmpeg").args(["-v", "error", "-i", "pipe:0", "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;

@@ -108,20 +108,184 @@ pub const LIGHT: Th = Th {
     menu: c(0xffffff),
 };
 
+/// For screens that are truly black where nothing is drawn.
+const BLACK: Th = Th {
+    dark: true,
+    bar: c(0x0b0d10),
+    bar_ink: c(0x858d96),
+    bg: c(0x000000),
+    rail: c(0x000000),
+    rail_ink: c(0x7b848e),
+    rail_on: c(0x64b5f6),
+    side: c(0x07090b),
+    chat: c(0x000000),
+    chat_end: c(0x000000),
+    bubble: c(0x1f3d5a),
+    bubble_sub: c(0x9dbfdd),
+    bubble_link: c(0x8fd0ff),
+    strip: c(0x07090b),
+    sel: c(0x1f4a70),
+    sel_ink: c(0xc3dbef),
+    mark: c(0x35648f),
+    accent: c(0x64b5f6),
+    link: c(0x6ab7f2),
+    button: c(0x3b7ab3),
+    soft: c(0x1a1e23),
+    ink: c(0xf2f3f5),
+    sub: c(0x848d97),
+    line: c(0x1b1f24),
+    field: c(0x15181c),
+    warn: c(0xf5b07a),
+    danger: c(0xec7b78),
+    menu: c(0x101317),
+};
+
+/// After Catppuccin Mocha.
+const MOCHA: Th = Th {
+    dark: true,
+    bar: c(0x181825),
+    bar_ink: c(0x9399b2),
+    bg: c(0x1e1e2e),
+    rail: c(0x11111b),
+    rail_ink: c(0x8a90ab),
+    rail_on: c(0xcba6f7),
+    side: c(0x1e1e2e),
+    chat: c(0x14141f),
+    chat_end: c(0x1b1a2a),
+    bubble: c(0x46407a),
+    bubble_sub: c(0xc2b8ea),
+    bubble_link: c(0xdcc8fb),
+    strip: c(0x1e1e2e),
+    sel: c(0x4a4380),
+    sel_ink: c(0xdcd3f7),
+    mark: c(0x6057a0),
+    accent: c(0xcba6f7),
+    link: c(0xb4a5f8),
+    button: c(0x7e63c4),
+    soft: c(0x313244),
+    ink: c(0xe3e8fa),
+    sub: c(0x9ca2bc),
+    line: c(0x15151f),
+    field: c(0x2a2b3c),
+    warn: c(0xfab387),
+    danger: c(0xf38ba8),
+    menu: c(0x252536),
+};
+
+/// Like a page read by a lamp.
+const SEPIA: Th = Th {
+    dark: true,
+    bar: c(0x1f1c15),
+    bar_ink: c(0x9a9285),
+    bg: c(0x1a1712),
+    rail: c(0x0f0d0a),
+    rail_ink: c(0x8d8576),
+    rail_on: c(0xe0a86e),
+    side: c(0x1a1712),
+    chat: c(0x0f0d0a),
+    chat_end: c(0x16130e),
+    bubble: c(0x4a3620),
+    bubble_sub: c(0xd2b595),
+    bubble_link: c(0xf0c594),
+    strip: c(0x1a1712),
+    sel: c(0x523b22),
+    sel_ink: c(0xead6bf),
+    mark: c(0x70512e),
+    accent: c(0xd79d64),
+    link: c(0xdba56f),
+    button: c(0x96683a),
+    soft: c(0x2b2720),
+    ink: c(0xefeae0),
+    sub: c(0x9a9285),
+    line: c(0x29251d),
+    field: c(0x27231c),
+    warn: c(0xe0b060),
+    danger: c(0xe58a7c),
+    menu: c(0x211e17),
+};
+
+const PAPER: Th = Th {
+    dark: false,
+    bar: c(0xe9e1d1),
+    bar_ink: c(0x6e6350),
+    bg: c(0xfbf7ee),
+    rail: c(0x4c3f2f),
+    rail_ink: c(0xc6b89f),
+    rail_on: c(0xffffff),
+    side: c(0xfbf7ee),
+    chat: c(0xe6dac2),
+    chat_end: c(0xefe6d3),
+    bubble: c(0xfffbf0),
+    bubble_sub: c(0x8a7048),
+    bubble_link: c(0x9a5f22),
+    strip: c(0xfbf7ee),
+    sel: c(0xa8713a),
+    sel_ink: c(0xfaeedd),
+    mark: c(0xf0dcb8),
+    accent: c(0xb87a3c),
+    link: c(0x945a1e),
+    button: c(0x9f6730),
+    soft: c(0xf1ead9),
+    ink: c(0x2a241a),
+    sub: c(0x766b57),
+    line: c(0xe8dfcc),
+    field: c(0xf1ead9),
+    warn: c(0xa65312),
+    danger: c(0xb93a30),
+    menu: c(0xfffcf5),
+};
+
+/// Colours to choose instead of the theme's own: a light and a strong one.
+pub const ACCENTS: [(&str, Color32, Color32); 7] = [
+    ("Blue", c(0x64b5f6), c(0x3a7dba)),
+    ("Teal", c(0x5fd0c5), c(0x21857d)),
+    ("Green", c(0x82d28f), c(0x3b8a4c)),
+    ("Orange", c(0xf4ab6a), c(0xb0672a)),
+    ("Red", c(0xf28b87), c(0xb84c4c)),
+    ("Pink", c(0xf29cc8), c(0xb14e83)),
+    ("Violet", c(0xbfa2f5), c(0x7b5fc4)),
+];
+
+/// The colours of a theme, with an accent of its own or another.
+pub fn colours(theme: crate::home::Theme, accent: u8) -> Th {
+    use crate::home::Theme;
+    let t = match theme {
+        Theme::Night => DARK,
+        Theme::Black => BLACK,
+        Theme::Mocha => MOCHA,
+        Theme::Sepia => SEPIA,
+        Theme::Day => LIGHT,
+        Theme::Paper => PAPER,
+    };
+    let Some((_, pale, strong)) = (accent as usize).checked_sub(1).and_then(|n| ACCENTS.get(n)).copied() else { return t };
+    let (w, b) = (Color32::WHITE, Color32::BLACK);
+    if t.dark {
+        let at = t.side;
+        Th { rail_on: pale, accent: pale, link: pale, button: strong, sel: mix(at, strong, 0.60), sel_ink: mix(pale, w, 0.62), bubble: mix(at, strong, 0.55), bubble_sub: mix(pale, w, 0.40), bubble_link: mix(pale, w, 0.25), mark: mix(at, strong, 0.82), ..t }
+    } else {
+        let deep = mix(strong, b, 0.12);
+        Th { accent: strong, link: deep, button: strong, sel: strong, sel_ink: mix(pale, w, 0.75), bubble: mix(t.bg, pale, 0.20), bubble_sub: mix(strong, b, 0.22), bubble_link: deep, mark: mix(t.bg, pale, 0.50), chat: mix(t.bg, pale, 0.42), chat_end: mix(t.bg, pale, 0.24), ..t }
+    }
+}
+
+pub fn of(s: &crate::home::Settings) -> Th {
+    colours(s.theme(), s.accent)
+}
+
 /// What a folder can be coloured with.
 pub const COLOURS: [Color32; 8] = [c(0x3f8fd2), c(0xd9605c), c(0x46a35e), c(0x8a6fd1), c(0xd98032), c(0x5b86a6), c(0xcf5f94), c(0x75848f)];
 
 impl Th {
     /// Behind settings and the setup, where no chat is.
     pub fn page(&self) -> Color32 {
-        if self.dark { self.chat } else { c(0xf0f2f5) }
+        if self.dark { self.chat } else { mix(self.bg, self.ink, 0.055) }
     }
     /// A card in the cloud look, and the line around it.
     pub fn card(&self) -> Color32 {
-        if self.dark { c(0x1b2734) } else { Color32::WHITE }
+        if self.dark { self.menu } else { self.bg }
     }
     pub fn edge(&self) -> Color32 {
-        if self.dark { c(0x263443) } else { c(0xdfe5e9) }
+        if self.dark { mix(self.soft, self.menu, 0.2) } else { mix(self.line, self.sub, 0.06) }
     }
     /// A chosen line in a list.
     pub fn pick(&self) -> Color32 {
@@ -378,6 +542,8 @@ icons! {
     Warn "M12 4l9 16H3zM12 10v4.500M12 17h.01"
     Sound "M4 10v4h4l5 4V6L8 10zM16 9.500a4 4 0 0 1 0 5M18.500 7a8 8 0 0 1 0 10"
     Mute "M4 10v4h4l5 4V6L8 10zM16.500 9.500l5 5M21.500 9.500l-5 5"
+    Month "M4 6h16v14H4zM4 10.500h16M8 3.500v4M16 3.500v4"
+    Person "M12 4a4 4 0 1 0 0 8a4 4 0 0 0 0-8M4.500 20c0-4 3.300-6 7.500-6s7.500 2 7.500 6"
     Full "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"
 }
 
@@ -426,7 +592,7 @@ pub fn paper(ui: &egui::Ui, r: Rect, t: &Th) {
         ui.ctx().data_mut(|d| d.insert_temp(id, x.clone()));
         x
     });
-    let color = if t.dark { c(0x6fb4ea).gamma_multiply(0.075) } else { c(0x2f6f63).gamma_multiply(0.13) };
+    let color = if t.dark { t.accent.gamma_multiply(0.075) } else { mix(t.accent, t.bubble_sub, 0.6).gamma_multiply(0.14) };
     let uv = Rect::from_min_size(Pos2::ZERO, r.size() / TILE);
     p.add(egui::epaint::RectShape::filled(r, 0.0, color).with_texture(tex.id(), uv));
 }
@@ -674,6 +840,46 @@ pub fn fade(p: &Painter, r: Rect, top: Color32, bottom: Color32) {
 
 #[cfg(test)]
 mod tests {
+    /// How far apart two colours are to the eye, from 1 to 21.
+    fn contrast(a: super::Color32, b: super::Color32) -> f32 {
+        let l = |c: super::Color32| {
+            let f = |v: u8| {
+                let v = v as f32 / 255.0;
+                if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b()) + 0.05
+        };
+        let (a, b) = (l(a), l(b));
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn words_can_be_read_in_every_theme() {
+        for (theme, name) in crate::home::Theme::ALL {
+            for accent in 0..=super::ACCENTS.len() as u8 {
+                let t = super::colours(theme, accent);
+                assert_eq!(t.dark, !theme.is_light());
+                for (what, a, b, least) in [
+                    ("ink", t.ink, t.bg, 9.0),
+                    ("ink on a bubble", t.ink, t.bubble, 6.0),
+                    ("small words", t.sub, t.bg, 4.5),
+                    ("small words in settings", t.sub, t.page(), 4.4),
+                    ("small words on a bubble", t.bubble_sub, t.bubble, 4.0),
+                    ("links", t.link, t.bg, 4.4),
+                    ("links on a bubble", t.bubble_link, t.bubble, 4.0),
+                    ("a button", super::Th::ON, t.button, 3.8),
+                    ("the chosen line", super::Color32::WHITE, t.sel, 3.8),
+                    ("its small words", t.sel_ink, t.sel, 3.3),
+                    ("the rail", t.rail_ink, t.rail, 4.5),
+                    ("danger", t.danger, t.bg, 4.5),
+                    ("warnings", t.warn, t.bg, 4.5),
+                ] {
+                    assert!(contrast(a, b) >= least, "{name} with accent {accent}: {what} has {:.2}", contrast(a, b));
+                }
+            }
+        }
+    }
+
     #[test]
     fn every_icon_stays_in_its_square() {
         for i in super::FOLDER_ICONS.iter().copied().chain([super::Ic::Search, super::Ic::Clip, super::Ic::Moon, super::Ic::Undo, super::Ic::Retry, super::Ic::Key, super::Ic::Lock, super::Ic::Link, super::Ic::Eye, super::Ic::Sun, super::Ic::Info]) {

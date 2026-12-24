@@ -22,7 +22,18 @@ pub struct Settings {
     /// Whether the folder is shown at all.
     pub folder_on: bool,
     pub limits: Limits,
+    /// Whether the light theme is on; which one that is, is kept for both.
     pub light: bool,
+    pub night: Theme,
+    pub day: Theme,
+    /// 0 for the theme's own colour, else one of the others.
+    pub accent: u8,
+    pub back: Back,
+    /// How much a picture behind the files is darkened, 0 to 80.
+    pub back_dim: u8,
+    pub back_blur: bool,
+    /// When something last changed that goes along with the account.
+    pub changed: i64,
     pub look: Look,
     pub view: View,
     pub about: bool,
@@ -38,6 +49,106 @@ pub struct Settings {
     /// Of films, 0 to 100.
     pub volume: f64,
     pub muted: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Theme {
+    #[default]
+    Night,
+    Black,
+    Mocha,
+    Sepia,
+    Day,
+    Paper,
+}
+
+impl Theme {
+    pub const ALL: [(Theme, &str); 6] = [(Theme::Night, "Night"), (Theme::Black, "Midnight"), (Theme::Mocha, "Mocha"), (Theme::Sepia, "Sepia"), (Theme::Day, "Day"), (Theme::Paper, "Paper")];
+    pub fn is_light(self) -> bool {
+        matches!(self, Theme::Day | Theme::Paper)
+    }
+    pub fn name(self) -> &'static str {
+        Theme::ALL.iter().find(|t| t.0 == self).map_or("", |t| t.1)
+    }
+}
+
+/// What's behind the files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Back {
+    /// The little drawings.
+    #[default]
+    Pattern,
+    Plain,
+    /// One's own.
+    Picture,
+}
+
+/// The part of the settings that's worth having on every device. It's kept
+/// in the account, sealed like the rest.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Shared {
+    pub changed: i64,
+    light: bool,
+    night: Theme,
+    day: Theme,
+    accent: u8,
+    back: Back,
+    back_dim: u8,
+    back_blur: bool,
+    look: Look,
+    view: View,
+    about: bool,
+    up: u64,
+    down: u64,
+    trash_days: u32,
+    small: bool,
+    lock_after: u32,
+    /// The spare channel and its name, 0 for none.
+    pub spare: (i64, String),
+}
+
+impl Settings {
+    pub fn theme(&self) -> Theme {
+        if self.light { self.day } else { self.night }
+    }
+    pub fn set_theme(&mut self, t: Theme) {
+        self.light = t.is_light();
+        if self.light { self.day = t } else { self.night = t }
+    }
+
+    pub fn shared(&self, spare: (i64, String)) -> Shared {
+        let l = &self.limits;
+        Shared {
+            changed: self.changed,
+            light: self.light,
+            night: self.night,
+            day: self.day,
+            accent: self.accent,
+            back: self.back,
+            back_dim: self.back_dim,
+            back_blur: self.back_blur,
+            look: self.look,
+            view: self.view,
+            about: self.about,
+            up: l.up,
+            down: l.down,
+            trash_days: l.trash_days,
+            small: l.small,
+            lock_after: self.lock_after,
+            spare,
+        }
+    }
+    /// Takes them over as they were on another device.
+    pub fn take(&mut self, s: &Shared) {
+        (self.changed, self.light, self.accent) = (s.changed, s.light, s.accent);
+        self.night = if s.night.is_light() { Theme::Night } else { s.night };
+        self.day = if s.day.is_light() { s.day } else { Theme::Day };
+        (self.back, self.back_dim, self.back_blur) = (s.back, s.back_dim.min(80), s.back_blur);
+        (self.look, self.view, self.about, self.lock_after) = (s.look, s.view, s.about, s.lock_after);
+        let l = &mut self.limits;
+        (l.up, l.down, l.trash_days, l.small) = (s.up, s.down, s.trash_days, s.small);
+    }
 }
 
 /// How the window is laid out.
@@ -60,7 +171,7 @@ pub enum View {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { channel: 0, channel_title: String::new(), bot: String::new(), folder: home().join("Teleshelf"), folder_on: true, limits: Limits::default(), light: false, look: Look::Chat, view: View::Chat, about: true, tray: true, autostart: true, menu: true, lock_after: 60, size: (1180.0, 760.0), paused: false, volume: 100.0, muted: false }
+        Settings { channel: 0, channel_title: String::new(), bot: String::new(), folder: home().join("Teleshelf"), folder_on: true, limits: Limits::default(), light: false, night: Theme::Night, day: Theme::Day, accent: 0, back: Back::Pattern, back_dim: 35, back_blur: false, changed: 0, look: Look::Chat, view: View::Chat, about: true, tray: true, autostart: true, menu: true, lock_after: 60, size: (1180.0, 760.0), paused: false, volume: 100.0, muted: false }
     }
 }
 

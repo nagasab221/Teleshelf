@@ -40,7 +40,7 @@ pub fn choose(ui: &mut Ui, t: &Th, at: egui::Pos2, width: f32, now: &mut Look) -
 }
 
 /// The window, very small. Measured on a picture that's 320 wide.
-fn small(p: &Painter, t: &Th, m: Rect, look: Look) {
+pub fn small(p: &Painter, t: &Th, m: Rect, look: Look) {
     let k = m.width() / 320.0;
     let at = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(m.min + vec2(x, y) * k, vec2(w, h) * k);
     let fill = |r: Rect, round: f32, c: Color32| {

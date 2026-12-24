@@ -3,7 +3,7 @@
 //! either. The other side, and how the box is made, is in `server/README.md`.
 
 use crate::crypto::{self, Key, RecoveryKey};
-use crate::home::Secrets;
+use crate::home::{Secrets, Shared};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use serde::{Deserialize, Serialize};
@@ -62,11 +62,14 @@ pub struct Shelf {
     pub channel: i64,
     #[serde(default)]
     pub title: String,
+    /// How the person likes Teleshelf to be. Older ones don't know of it.
+    #[serde(default)]
+    pub set: Option<Shared>,
 }
 
 impl Shelf {
-    pub fn new(s: &Secrets, channel: i64, title: &str) -> Shelf {
-        Shelf { v: 1, api_id: s.api_id, api_hash: s.api_hash.clone(), bot_token: s.bot_token.clone(), key: s.recovery().text(), channel, title: title.into() }
+    pub fn new(s: &Secrets, channel: i64, title: &str, set: Option<Shared>) -> Shelf {
+        Shelf { v: 1, api_id: s.api_id, api_hash: s.api_hash.clone(), bot_token: s.bot_token.clone(), key: s.recovery().text(), channel, title: title.into(), set }
     }
     pub fn recovery(&self) -> Result<RecoveryKey> {
         RecoveryKey::parse(&self.key).ok_or(Oops::Broken)
@@ -194,6 +197,12 @@ impl Account {
         Ok((a, s))
     }
 
+    /// What's in the account now, for a device that's logged in.
+    pub fn look(&self) -> Result<Shelf> {
+        let r = call("login", serde_json::json!({ "name": self.name, "auth": hex(&self.auth) }))?;
+        Shelf::open(&self.name, &self.lock, &r.r#box)
+    }
+
     /// The password is forgotten, but the recovery key is there.
     pub fn reset(name: &str, k: &RecoveryKey, password: &str) -> Result<(Account, Shelf)> {
         let r = call("login", serde_json::json!({ "name": name, "recovery": recovery_proof(k) }))?;
@@ -230,7 +239,7 @@ mod tests {
     use super::*;
 
     fn shelf() -> Shelf {
-        Shelf { v: 1, api_id: 7, api_hash: "h".into(), bot_token: "1:t".into(), key: RecoveryKey::new_random().text(), channel: 42, title: "My shelf".into() }
+        Shelf { v: 1, api_id: 7, api_hash: "h".into(), bot_token: "1:t".into(), key: RecoveryKey::new_random().text(), channel: 42, title: "My shelf".into(), set: Some(Shared::default()) }
     }
 
     #[test]
@@ -273,7 +282,9 @@ mod tests {
         assert!(Account::log_in(&name, "four unrelated words").unwrap() == (a.clone(), s.clone()));
         assert!(matches!(Account::log_in(&name, "wrong unrelated words"), Err(Oops::Wrong)));
         s.bot_token = "2:new".into();
+        s.set = Some(Shared { changed: 5, ..Default::default() });
         a.save(&s).unwrap();
+        assert!(a.look().unwrap() == s);
         assert_eq!(Account::log_in(&name, "four unrelated words").unwrap().1.bot_token, "2:new");
         assert!(matches!(a.change_password("not the old one", "brand new password", &s), Err(Oops::Wrong)));
         let b = a.change_password("four unrelated words", "brand new password", &s).unwrap();
