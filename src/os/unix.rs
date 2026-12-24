@@ -102,6 +102,10 @@ pub fn clock(ms: i64) -> Clock {
 
 // ---- other programs ----
 
+/// Unpacks things.
+pub fn tar() -> Command {
+    Command::new("tar")
+}
 /// A program that works out of sight.
 pub fn quiet(what: &str) -> Command {
     Command::new(what)

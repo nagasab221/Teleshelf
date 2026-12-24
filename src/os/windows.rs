@@ -238,6 +238,14 @@ pub fn quiet(what: &str) -> Command {
     c.creation_flags(CREATE_NO_WINDOW);
     c
 }
+/// Unpacks things. Windows has its own; another one that's found first, such as
+/// that of Git, takes the colon in a path for the name of a computer.
+pub fn tar() -> Command {
+    let system = std::env::var_os("SystemRoot").map_or_else(|| "C:\\Windows".into(), PathBuf::from);
+    let mut c = Command::new(system.join("System32\\tar.exe"));
+    c.creation_flags(CREATE_NO_WINDOW);
+    c
+}
 /// The same, giving way to everything else.
 pub fn patient(what: &str) -> Command {
     let mut c = Command::new(what);

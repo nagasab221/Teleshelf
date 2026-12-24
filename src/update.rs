@@ -129,8 +129,7 @@ pub fn install(new: &New, dir: &Path, got: &AtomicU64, stop: &AtomicBool) -> Res
         let disk = |e: std::io::Error| format!("The update couldn't be written to the disk: {e}");
         let _ = std::fs::remove_dir_all(dir);
         std::fs::create_dir_all(dir.join("new")).map_err(disk)?;
-        // On Windows it's the program itself, which is its own installer.
-        let to = dir.join(if cfg!(windows) { "new/teleshelf.exe" } else { "update.tar.gz" });
+        let to = dir.join("update.tar.gz");
         let r = agent().get(format!("{}/{}", server(), new.file)).call().map_err(|_| OFFLINE)?;
         take(r.into_body().into_reader(), &to, new, got, stop)?;
         let run = |c: &mut Command| -> Result<String, String> {
@@ -141,9 +140,7 @@ pub fn install(new: &New, dir: &Path, got: &AtomicU64, stop: &AtomicBool) -> Res
             let why = String::from_utf8_lossy(&o.stderr);
             Err(format!("The update couldn't be put in place: {}", why.lines().last().unwrap_or("nobody knows why")))
         };
-        if !cfg!(windows) {
-            run(Command::new("tar").arg("-xzf").arg(&to).arg("-C").arg(dir.join("new")).arg("--strip-components=1"))?;
-        }
+        run(crate::os::tar().arg("-xzf").arg(&to).arg("-C").arg(dir.join("new")).arg("--strip-components=1"))?;
         let program = dir.join("new").join(format!("teleshelf{}", std::env::consts::EXE_SUFFIX));
         // It has to start here before it may replace this one.
         let says = run(Command::new(&program).arg("--version"))?;
@@ -153,6 +150,7 @@ pub fn install(new: &New, dir: &Path, got: &AtomicU64, stop: &AtomicBool) -> Res
         if stop.load(Relaxed) {
             return Err(String::new());
         }
+        // On Windows the program is its own installer.
         if cfg!(windows) {
             run(Command::new(&program).args(["--install", "--update"]))?;
         } else {

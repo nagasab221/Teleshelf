@@ -20,11 +20,16 @@ file="teleshelf-$v-$kind.tar.gz"
 if tar -xzOf "target/$file" | grep -aqF -e "$HOME" -e "$(git config user.email || echo none@none)"; then
     echo "There's something personal in the program. It stays here."; exit 1
 fi
-# The one for Windows is made there, with packaging/windows.ps1, and put beside
-# this one. Without it, Teleshelf on Windows stays at the version it has.
-win="teleshelf-$v-setup-windows-x86_64.exe"
-all=("$kind=$file")
-if [ -f "target/$win" ]; then all+=("windows-x86_64=$win"); else echo "Note: target/$win isn't there, so there's no update for Windows this time."; fi
+# Those for Windows are made there, with packaging/windows.ps1, and put beside
+# this one. Without them, Teleshelf on Windows stays at the version it has.
+win="teleshelf-$v-windows-x86_64.tar.gz"
+setup="teleshelf-$v-setup-windows-x86_64.exe"
+all=("$kind=$file") put=("target/$file")
+if [ -f "target/$win" ] && [ -f "target/$setup" ]; then
+    all+=("windows-x86_64=$win") put+=("target/$setup")
+else
+    echo "Note: target/$win and target/$setup aren't both there, so there's nothing new for Windows this time."
+fi
 rm -rf updates/public; mkdir -p updates/public
 for x in "${all[@]}"; do cp "target/${x#*=}" updates/public/; done
 printf '/latest\n  Cache-Control: no-cache\n  Content-Type: text/plain\n' > updates/public/_headers
@@ -54,9 +59,9 @@ rm sig latest.json
 cd ..
 [ -z "$try" ] || { echo "Ready in updates/public. Nothing was put online."; exit 0; }
 ../server/node_modules/.bin/wrangler deploy
-# The same files as downloads on GitHub.
+# And as downloads on GitHub.
 cd ..
 awk -v v="$v" '$0 == v { on = 1; next } /^[0-9]/ { on = 0 } on && NF' updates/news.txt > target/notes.md
 git push -q origin main
-gh release create "v$v" "${all[@]/#*=/target/}" --target "$(git rev-parse HEAD)" --title "Teleshelf $v" --notes-file target/notes.md
+gh release create "v$v" "${put[@]}" --target "$(git rev-parse HEAD)" --title "Teleshelf $v" --notes-file target/notes.md
 echo "Version $v is online."
