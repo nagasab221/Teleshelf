@@ -39,6 +39,7 @@ It takes about ten minutes. Each entry is checked at once.
 - **One tick:** the file is only on this computer. **Two ticks:** it's in the channel.
 - **Free up space here** removes the copy on this computer, **Keep on this PC** always keeps one.
 - **Deleted files** wait in the trash for 30 days.
+- **Two looks:** *Chat* (like Telegram) or *Cloud* (a tree of folders and cards). Choose under *Look* in the settings.
 - Closing the window leaves Teleshelf running in the panel. **Ctrl+Q** quits.
 
 ## On a new computer, or if the bot is banned
