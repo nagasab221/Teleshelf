@@ -86,6 +86,9 @@ impl Engine {
     async fn fetch_in(&self, c: &Content, block: u64, patience: Patience, step: usize, told: &(dyn Fn(usize) + Sync)) -> Result<Vec<u8>, ReadError> {
         let part = (block / c.part_blocks as u64) as usize;
         let Some(p) = c.parts.get(part) else { return Err(ReadError::Lost("it isn't in the channel yet".into())) };
+        if !c.is_sealed() {
+            return self.fetch_plain(c, p.msg, block, patience, step, told).await;
+        }
         let at = (block % c.part_blocks as u64) * BLOCK as u64;
         let len = crypto::sealed_len(c.block_len(block) as u64) as usize;
         self.joined(patience).await?;
@@ -107,8 +110,35 @@ impl Engine {
         unreachable!()
     }
 
+    /// The same of a file that isn't sealed. Its blocks don't lie where
+    /// Telegram's do, so there's a little too much at both ends.
+    async fn fetch_plain(&self, c: &Content, msg: i32, block: u64, patience: Patience, step: usize, told: &(dyn Fn(usize) + Sync)) -> Result<Vec<u8>, ReadError> {
+        let (at, len) = (block * BLOCK_PLAIN as u64, c.block_len(block));
+        if len == 0 {
+            return Ok(vec![]);
+        }
+        self.joined(patience).await?;
+        self.down_rate.take(len).await;
+        let (end, step) = (at + len as u64, step as u64);
+        // Up to the next full `step`, as a read mustn't go across a megabyte.
+        let mut cuts = vec![at - at % 4096];
+        while let Some(&from) = cuts.last().filter(|f| **f < end) {
+            cuts.push((from - from % step + step).min(end));
+        }
+        let pieces = cuts.windows(2).map(|w| async move {
+            let (from, to) = (w[0], w[1]);
+            let mut b = self.remote.read(msg, from, (to - from) as usize, patience).await?;
+            self.down.add(b.len());
+            b.drain(..(at.saturating_sub(from) as usize).min(b.len()));
+            told(b.len());
+            Ok::<_, Error>(b)
+        });
+        let b = join_all(pieces.collect()).await.into_iter().collect::<Result<Vec<_>, _>>()?.concat();
+        if b.len() == len { Ok(b) } else { Err(ReadError::Lost("it's shorter in the channel than it should be".into())) }
+    }
+
     /// One block into the cache, once, however many want it.
-    async fn need(&self, c: &Content, blob: &Blob, block: u64, lane: &Semaphore, patience: Patience) -> Result<(), ReadError> {
+    pub(super) async fn need(&self, c: &Content, blob: &Blob, block: u64, lane: &Semaphore, patience: Patience) -> Result<(), ReadError> {
         self.need_in(c, blob, block, lane, patience, BLOCK, &|_| {}).await
     }
 
@@ -309,8 +339,12 @@ impl Engine {
         if let Ok(b) = std::fs::read(&path) {
             return Some(b);
         }
-        let Some(Preview { at, len }) = c.preview else { return self.own_thumb(id, &c).await };
-        let msg = c.parts.first()?.msg;
+        let msg = c.parts.first().map(|p| p.msg);
+        let Some(Preview { at, len }) = c.preview else {
+            let theirs = if c.is_sealed() { None } else { self.their_thumb(&c, msg?).await? };
+            return if theirs.is_some() { theirs } else { self.own_thumb(id, &c).await };
+        };
+        let msg = msg?;
         self.joined(Patience::For(Duration::from_secs(60))).await.ok()?;
         let _p = self.slow.acquire().await.ok()?;
         let mut sealed = vec![];
@@ -327,6 +361,27 @@ impl Engine {
         sealed.truncate(len as usize);
         let b = crypto::open(&c.key, b"preview", &sealed).ok()?;
         let _ = std::fs::write(path, &b);
+        Some(b)
+    }
+
+    /// The one Telegram made. Inside, `None` if it didn't; outside, if it
+    /// can't be told now.
+    async fn their_thumb(&self, c: &Content, msg: i32) -> Option<Option<Vec<u8>>> {
+        if self.no_theirs.lock().contains(&c.sid) {
+            return Some(None);
+        }
+        let p = Patience::For(Duration::from_secs(30));
+        self.joined(p).await.ok()?;
+        let _p = self.slow.acquire().await.ok()?;
+        let b = self.remote.preview(msg, p).await.ok()?.filter(|b| !b.is_empty());
+        match &b {
+            Some(b) => {
+                let _ = std::fs::write(self.thumb_path(c.sid), b);
+            }
+            None => {
+                self.no_theirs.lock().insert(c.sid);
+            }
+        }
         Some(b)
     }
 
@@ -593,7 +648,8 @@ impl Engine {
             f.sync_data().map_err(disk)?;
             // What's on the disk now is what went up, part by part.
             let (path, c2) = (part.clone(), c.clone());
-            let good = tokio::task::spawn_blocking(move || check(&path, &c2)).await.expect("checking doesn't panic").map_err(disk)?;
+            // What others sent has no checksum; every piece had its length.
+            let good = !c.is_sealed() || tokio::task::spawn_blocking(move || check(&path, &c2)).await.expect("checking doesn't panic").map_err(disk)?;
             if !good {
                 self.st.lock().gets.iter_mut().filter(|x| x.no == g.no).for_each(|x| x.bits.clear());
                 return Err(ReadError::Disk("the copy came out damaged; try again".into()));
@@ -645,7 +701,7 @@ pub fn check(path: &Path, c: &Content) -> std::io::Result<bool> {
 }
 
 /// `wide` at a time; stops at the first that fails.
-async fn each_block<F: Future<Output = Result<(), ReadError>>>(blocks: impl Iterator<Item = u64>, wide: usize, one: impl Fn(u64) -> F) -> Result<(), ReadError> {
+pub(super) async fn each_block<F: Future<Output = Result<(), ReadError>>>(blocks: impl Iterator<Item = u64>, wide: usize, one: impl Fn(u64) -> F) -> Result<(), ReadError> {
     let mut blocks = blocks;
     let mut now: Vec<std::pin::Pin<Box<F>>> = vec![];
     loop {

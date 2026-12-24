@@ -288,7 +288,7 @@ impl Engine {
         self.look(|ix| {
             let mut by: HashMap<(u64, Vec<[u8; 32]>), Vec<(i64, Id)>> = HashMap::new();
             for i in ix.all().filter(|i| i.trashed == 0 && !ix.in_trash(i.id)) {
-                if let Some(c) = i.content.as_ref().filter(|c| c.is_up() && c.size > 0) {
+                if let Some(c) = i.content.as_ref().filter(|c| c.is_up() && c.size > 0 && c.is_sealed()) {
                     by.entry((c.size, c.parts.iter().map(|p| p.hash).collect())).or_default().push((i.added, i.id));
                 }
             }

@@ -4,7 +4,7 @@
 //! asks, opens lost connections again and tells what can't be helped from what
 //! passes by itself.
 
-use crate::model::now;
+use crate::model::{Facts, now};
 use grammers_mtsender::{ConnectionParams, InvocationError, NoRetries, RpcError, SenderPool, SenderPoolFatHandle};
 use grammers_session::storages::MemorySession;
 use grammers_session::types::DcOption;
@@ -168,13 +168,73 @@ pub struct Doc {
     dc: i32,
     pub size: u64,
     pub name: String,
+    pub mime: String,
+    pub facts: Facts,
+    /// Which of its sizes, if it was sent as a photo and not as a file.
+    photo: Option<String>,
+    /// Which of them is the preview.
+    thumb: Option<String>,
+    pub sticker: bool,
 }
 
 impl Doc {
     #[cfg(any(test, debug_assertions))]
     pub fn pretend(size: u64, name: &str) -> Doc {
-        Doc { id: 0, hash: 0, reference: vec![], dc: 0, size, name: name.into() }
+        let mime = if name.is_empty() { "image/jpeg" } else { "" };
+        Doc { id: 0, hash: 0, reference: vec![], dc: 0, size, name: name.into(), mime: mime.into(), facts: Facts::default(), photo: None, thumb: None, sticker: false }
     }
+
+    fn document(d: t::Document) -> Doc {
+        let mut doc = Doc { id: d.id, hash: d.access_hash, reference: d.file_reference, dc: d.dc_id, size: d.size as u64, name: String::new(), mime: d.mime_type, facts: Facts::default(), photo: None, thumb: best(&sizes(d.thumbs.as_deref().unwrap_or_default())), sticker: false };
+        let f = &mut doc.facts;
+        for a in d.attributes {
+            match a {
+                e::DocumentAttribute::Filename(n) => doc.name = n.file_name,
+                e::DocumentAttribute::ImageSize(s) => (f.width, f.height) = (s.w as u32, s.h as u32),
+                e::DocumentAttribute::Video(v) => *f = Facts { width: v.w as u32, height: v.h as u32, length: (v.duration * 1000.0) as u32 },
+                e::DocumentAttribute::Audio(a) => f.length = a.duration as u32 * 1000,
+                e::DocumentAttribute::Sticker(_) | e::DocumentAttribute::CustomEmoji(_) => doc.sticker = true,
+                _ => {}
+            }
+        }
+        doc
+    }
+
+    fn photo(p: t::Photo) -> Option<Doc> {
+        let all = sizes(&p.sizes);
+        let (kind, w, h, size) = all.iter().max_by_key(|s| (s.1 as u64 * s.2 as u64, s.3))?.clone();
+        Some(Doc { id: p.id, hash: p.access_hash, reference: p.file_reference, dc: p.dc_id, size, name: String::new(), mime: "image/jpeg".into(), facts: Facts { width: w, height: h, length: 0 }, photo: Some(kind), thumb: best(&all), sticker: false })
+    }
+
+    /// Where Telegram has it, or its preview.
+    fn place(&self, preview: bool) -> e::InputFileLocation {
+        let (id, access_hash, file_reference) = (self.id, self.hash, self.reference.clone());
+        let size = |of: &Option<String>| of.clone().unwrap_or_default();
+        match &self.photo {
+            Some(_) => t::InputPhotoFileLocation { id, access_hash, file_reference, thumb_size: size(if preview { &self.thumb } else { &self.photo }) }.into(),
+            None => t::InputDocumentFileLocation { id, access_hash, file_reference, thumb_size: if preview { size(&self.thumb) } else { String::new() } }.into(),
+        }
+    }
+}
+
+/// Those that have to be fetched: name, width, height, bytes.
+fn sizes(l: &[e::PhotoSize]) -> Vec<(String, u32, u32, u64)> {
+    let mut v = vec![];
+    for s in l {
+        match s {
+            e::PhotoSize::Size(s) => v.push((s.r#type.clone(), s.w as u32, s.h as u32, s.size as u64)),
+            e::PhotoSize::Progressive(s) => v.push((s.r#type.clone(), s.w as u32, s.h as u32, s.sizes.last().copied().unwrap_or(0) as u64)),
+            _ => {}
+        }
+    }
+    v
+}
+
+/// The smallest that's still large enough for a preview, or the largest.
+fn best(l: &[(String, u32, u32, u64)]) -> Option<String> {
+    let side = |s: &&(String, u32, u32, u64)| s.1.max(s.2);
+    let l = || l.iter().filter(|s| s.3 > 0 && s.3 < crate::crypto::BLOCK as u64);
+    l().filter(|s| side(s) >= crate::media::SIDE).min_by_key(side).or_else(|| l().max_by_key(side)).map(|s| s.0.clone())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -182,6 +242,8 @@ pub struct Message {
     pub id: i32,
     pub text: String,
     pub doc: Option<Doc>,
+    /// Milliseconds since 1970. Of something passed on, when it was first sent.
+    pub date: i64,
 }
 
 /// A document on its way up.
@@ -704,8 +766,7 @@ impl Tg {
 
     pub async fn spare_read(&self, m: &Message, at: u64, len: usize) -> Result<Vec<u8>> {
         let Some(doc) = &m.doc else { return odd("no document") };
-        let location = t::InputDocumentFileLocation { id: doc.id, access_hash: doc.hash, file_reference: doc.reference.clone(), thumb_size: String::new() };
-        let req = f::upload::GetFile { precise: true, cdn_supported: false, location: location.into(), offset: at as i64, limit: aligned_len(len) };
+        let req = f::upload::GetFile { precise: true, cdn_supported: false, location: doc.place(false), offset: at as i64, limit: aligned_len(len) };
         match self.get_file(doc.dc, &req, Patience::For(Duration::from_secs(120))).await? {
             e::upload::File::File(f) => {
                 let mut b = f.bytes;
@@ -769,15 +830,17 @@ impl Tg {
         let e::Message::Message(m) = m else { return None };
         let doc = match m.media {
             Some(e::MessageMedia::Document(d)) => match d.document {
-                Some(e::Document::Document(d)) => {
-                    let name = d.attributes.iter().find_map(|a| if let e::DocumentAttribute::Filename(n) = a { Some(n.file_name.clone()) } else { None });
-                    Some(Doc { id: d.id, hash: d.access_hash, reference: d.file_reference, dc: d.dc_id, size: d.size as u64, name: name.unwrap_or_default() })
-                }
+                Some(e::Document::Document(d)) => Some(Doc::document(d)),
+                _ => None,
+            },
+            Some(e::MessageMedia::Photo(p)) => match p.photo {
+                Some(e::Photo::Photo(p)) => Doc::photo(p),
                 _ => None,
             },
             _ => None,
         };
-        Some(Message { id: m.id, text: m.message, doc })
+        let first = m.fwd_from.map(|e::MessageFwdHeader::Header(h)| h.date).filter(|d| *d > 0);
+        Some(Message { id: m.id, text: m.message, doc, date: first.unwrap_or(m.date) as i64 * 1000 })
     }
 
     fn remember(&self, m: &Message) {
@@ -1045,6 +1108,23 @@ impl Tg {
     /// `at` has to be a multiple of 4096. Shorter only at the end.
     pub async fn read(&self, msg: i32, at: u64, len: usize, patience: Patience) -> Result<Vec<u8>> {
         debug_assert!(at % 4096 == 0 && len <= crate::crypto::BLOCK);
+        self.read_of(msg, false, at, len, patience).await
+    }
+
+    /// The preview Telegram made of a file, if it did.
+    pub async fn preview(&self, msg: i32, patience: Patience) -> Result<Option<Vec<u8>>> {
+        let known = self.docs.lock().get(&msg).cloned();
+        let doc = match known {
+            Some(d) => d,
+            None => self.fetch_doc(msg, patience).await?,
+        };
+        if doc.thumb.is_none() {
+            return Ok(None);
+        }
+        self.read_of(msg, true, 0, crate::crypto::BLOCK, patience).await.map(Some)
+    }
+
+    async fn read_of(&self, msg: i32, preview: bool, at: u64, len: usize, patience: Patience) -> Result<Vec<u8>> {
         let known = self.docs.lock().get(&msg).cloned();
         let mut doc = match known {
             Some(d) => d,
@@ -1052,8 +1132,7 @@ impl Tg {
         };
         let mut renewed = false;
         loop {
-            let location = t::InputDocumentFileLocation { id: doc.id, access_hash: doc.hash, file_reference: doc.reference.clone(), thumb_size: String::new() };
-            let req = f::upload::GetFile { precise: true, cdn_supported: false, location: location.into(), offset: at as i64, limit: aligned_len(len) };
+            let req = f::upload::GetFile { precise: true, cdn_supported: false, location: doc.place(preview), offset: at as i64, limit: aligned_len(len) };
             match self.get_file(doc.dc, &req, patience).await {
                 Ok(e::upload::File::File(f)) => {
                     let mut b = f.bytes;
@@ -1150,4 +1229,54 @@ impl Tg {
 
 fn aligned_len(len: usize) -> i32 {
     (len.div_ceil(4096) * 4096) as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tl::{Deserializable, Serializable};
+
+    fn message(media: e::MessageMedia, passed_on: Option<i32>) -> Message {
+        // Most of what a message can have isn't there; that's how it comes.
+        let from = e::Peer::from(t::PeerChannel { channel_id: 1 });
+        let b = [vec![0; 8], 7i32.to_bytes(), from.to_bytes(), 2000i32.to_bytes(), String::new().to_bytes()].concat();
+        let mut m = t::Message::from_bytes(&b).unwrap();
+        m.media = Some(media);
+        m.fwd_from = passed_on.map(|date| t::MessageFwdHeader { imported: false, saved_out: false, from_id: None, from_name: None, date, channel_post: None, post_author: None, saved_from_peer: None, saved_from_msg_id: None, saved_from_id: None, saved_from_name: None, saved_date: None, psa_type: None }.into());
+        Tg::message(m.into()).unwrap()
+    }
+    fn size(kind: &str, w: i32, h: i32, size: i32) -> e::PhotoSize {
+        t::PhotoSize { r#type: kind.into(), w, h, size }.into()
+    }
+
+    #[test]
+    fn whats_passed_on_is_understood() {
+        let sizes = vec![t::PhotoStrippedSize { r#type: "i".into(), bytes: vec![1; 40] }.into(), size("m", 320, 240, 20_000), size("x", 800, 600, 90_000), t::PhotoSizeProgressive { r#type: "y".into(), w: 1280, h: 960, sizes: vec![10_000, 50_000, 200_000] }.into()];
+        let p = t::Photo { has_stickers: false, id: 5, access_hash: 6, file_reference: vec![1], date: 1000, sizes, video_sizes: None, dc_id: 4 };
+        let m = message(t::MessageMediaPhoto { spoiler: false, live_photo: false, photo: Some(p.into()), ttl_seconds: None, video: None }.into(), Some(1000));
+        let d = m.doc.unwrap();
+        assert_eq!((m.date, d.size, d.name.as_str(), d.mime.as_str(), d.dc), (1_000_000, 200_000, "", "image/jpeg", 4));
+        assert_eq!(d.facts, Facts { width: 1280, height: 960, length: 0 });
+        // The largest of them is the file, and one that's large enough the preview.
+        for (preview, want) in [(false, "y"), (true, "x")] {
+            let e::InputFileLocation::InputPhotoFileLocation(l) = d.place(preview) else { panic!("not a photo") };
+            assert_eq!((l.id, l.access_hash, l.thumb_size.as_str()), (5, 6, want));
+        }
+
+        let attributes = vec![t::DocumentAttributeVideo { round_message: false, supports_streaming: true, nosound: false, duration: 12.5, w: 1920, h: 1080, preload_prefix_size: None, video_start_ts: None, video_codec: None }.into(), t::DocumentAttributeFilename { file_name: "a.mp4".into() }.into()];
+        // Larger than anything a bot could send.
+        let doc = t::Document { id: 8, access_hash: 9, file_reference: vec![2], date: 1000, mime_type: "video/mp4".into(), size: 3 << 30, thumbs: Some(vec![size("m", 320, 180, 9000)]), video_thumbs: None, dc_id: 2, attributes };
+        let media = |d: t::Document| t::MessageMediaDocument { nopremium: false, spoiler: false, video: true, round: false, voice: false, document: Some(d.into()), alt_documents: None, video_cover: None, video_timestamp: None, ttl_seconds: None }.into();
+        let m = message(media(doc.clone()), None);
+        let d = m.doc.unwrap();
+        assert_eq!((m.date, d.size, d.name.as_str(), d.sticker), (2_000_000, 3 << 30, "a.mp4", false));
+        assert_eq!(d.facts, Facts { width: 1920, height: 1080, length: 12_500 });
+        for (preview, want) in [(false, ""), (true, "m")] {
+            let e::InputFileLocation::InputDocumentFileLocation(l) = d.place(preview) else { panic!("not a document") };
+            assert_eq!((l.id, l.access_hash, l.thumb_size.as_str()), (8, 9, want));
+        }
+        // Without a preview, and one without anything to call it by.
+        let d = message(media(t::Document { thumbs: None, attributes: vec![], ..doc }), None).doc.unwrap();
+        assert!(d.thumb.is_none() && d.name.is_empty());
+    }
 }

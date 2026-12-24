@@ -20,7 +20,7 @@ mod renew;
 #[cfg(debug_assertions)]
 mod script;
 mod setup;
-mod show;
+pub(crate) mod show;
 pub mod theme;
 mod tray;
 mod viewer;

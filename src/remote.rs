@@ -54,6 +54,10 @@ impl Remote {
     pub async fn read(&self, msg: i32, at: u64, len: usize, p: Patience) -> Result<Vec<u8>> {
         each!(self, r => r.read(msg, at, len, p).await)
     }
+    /// The preview Telegram made of a file, if it did.
+    pub async fn preview(&self, msg: i32, p: Patience) -> Result<Option<Vec<u8>>> {
+        each!(self, r => r.preview(msg, p).await)
+    }
     pub async fn delete(&self, ids: &[i32]) -> Result<()> {
         each!(self, r => r.delete(ids).await)
     }

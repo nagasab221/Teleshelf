@@ -1,3 +1,7 @@
+0.5.0
+- Add files that are already in Telegram. Forward them from any chat to your shelf's channel, then choose a folder for them here. Nothing is uploaded again.
+- Those files aren't encrypted and have a small open lock beside them. Encrypt, in the right-click menu, sends them again encrypted.
+
 0.4.1
 - Choose for each synced folder how often it goes up: right away, every hour or once a day. It's in the settings under Synced folders, with a button to sync now.
 

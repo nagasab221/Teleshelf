@@ -247,6 +247,11 @@ pub enum Act {
     NewFolder,
     AddFiles,
     AddFolder,
+    /// Files that are in Telegram already.
+    FromTelegram,
+    /// Sends files again, encrypted, that came from other chats.
+    Seal(Vec<Id>),
+    DontSeal(Id),
     Page(Page),
     /// Among the favourites, or no longer.
     Love(Vec<Id>, bool),
@@ -419,12 +424,38 @@ impl Files {
     pub fn busy(&self) -> bool {
         self.viewer.is_some() || self.dialog.is_some() || self.dragging.is_some()
     }
-    fn update_card(&mut self, app: &mut App, ui: &mut Ui, r: Rect) -> f32 {
+    /// What lies in no folder: its name and picture.
+    pub fn top(&self) -> (&'static str, Ic) {
+        (self.top_name(), if self.cloud { Ic::Home } else { Ic::Drop })
+    }
+    fn update_card(&mut self, app: &mut App, e: &Engine, ui: &mut Ui, r: Rect) -> f32 {
         let (y, news) = app.draw_update(ui, r);
         if news {
             self.dialog = Some(Dialog::News);
         }
-        y
+        self.stray_card(app, e, ui, r.with_max_y(y))
+    }
+    /// Files were passed on to the channel. Returns where it begins.
+    fn stray_card(&mut self, app: &mut App, e: &Engine, ui: &mut Ui, side: Rect) -> f32 {
+        let n = e.stray_count();
+        if n == 0 || side.height() < 260.0 {
+            return side.bottom();
+        }
+        let t = app.t;
+        let r = Rect::from_min_max(pos2(side.left() + 8.0, side.bottom() - 84.0), side.max - vec2(8.0, 8.0));
+        ui.interact(r, EId::unique("strays"), Sense::click());
+        ui.painter().rect(r, 11.0, mix(t.side, t.accent, if t.dark { 0.13 } else { 0.10 }), Stroke::new(1.0, mix(t.side, t.accent, 0.35)), StrokeKind::Inside);
+        icon(ui.painter(), Ic::Plane, pos2(r.left() + 20.0, r.top() + 18.0), 16.0, t.link);
+        text(ui.painter(), pos2(r.left() + 34.0, r.top() + 18.0), Align2::LEFT_CENTER, &format!("{} from Telegram", show::count(n, "file", "files")), 13.0, W::M, t.ink, r.width() - 66.0);
+        if icon_button(ui, &t, Rect::from_center_size(pos2(r.right() - 17.0, r.top() + 18.0), vec2(26.0, 26.0)), Ic::Close, "Leave in the channel", t.sub).clicked() {
+            e.leave_strays(&e.strays().iter().map(|s| s.msg).collect::<Vec<_>>());
+            app.say(if n == 1 { "It stays in the channel." } else { "They stay in the channel." });
+        }
+        let b = Rect::from_min_max(pos2(r.left() + 10.0, r.bottom() - 40.0), pos2(r.right() - 10.0, r.bottom() - 10.0));
+        if button_at(ui, &t, b, "Add to the shelf…", Kind::Main, true).clicked() {
+            self.acts.push(Act::FromTelegram);
+        }
+        r.top() - 4.0
     }
     /// A film is running.
     pub fn playing(&self) -> bool {
@@ -864,6 +895,12 @@ impl Files {
             Act::DropGet(n) => e.drop_get(n),
             Act::Unkeep(id) => e.set_keep(&[id], false),
             Act::NewFolder => self.dialog = Some(Dialog::new_folder(self.folder())),
+            Act::FromTelegram => self.dialog = Some(Dialog::from_telegram(self.folder())),
+            Act::Seal(ids) => {
+                e.seal(&ids);
+                app.say("Encrypting. Each file is fetched, then sent again.");
+            }
+            Act::DontSeal(id) => e.dont_seal(id),
             Act::AddFiles | Act::AddFolder => {
                 let (post, to, dir) = (app.post.clone(), self.folder(), matches!(a, Act::AddFolder));
                 app.rt.spawn(async move {
@@ -1234,7 +1271,7 @@ impl Files {
                 picked |= q.clicked();
                 q.clicked()
             };
-            for (i, name, a) in [(Ic::Folder, "New folder", Act::NewFolder), (Ic::Clip, "Add files", Act::AddFiles), (Ic::Pack, "Add a folder", Act::AddFolder), (Ic::Up, "Transfers", Act::Page(Page::Transfers)), (Ic::Trash, "Trash", Act::Page(Page::Trash)), (Ic::Gear, "Settings", Act::Page(Page::Prefs))] {
+            for (i, name, a) in [(Ic::Folder, "New folder", Act::NewFolder), (Ic::Clip, "Add files", Act::AddFiles), (Ic::Pack, "Add a folder", Act::AddFolder), (Ic::Plane, "From Telegram", Act::FromTelegram), (Ic::Up, "Transfers", Act::Page(Page::Transfers)), (Ic::Trash, "Trash", Act::Page(Page::Trash)), (Ic::Gear, "Settings", Act::Page(Page::Prefs))] {
                 if go(ui, i, name) {
                     self.acts.push(a);
                 }
@@ -1282,7 +1319,7 @@ impl Files {
         self.search_field(ui, &t, f, if r.width() > 260.0 { "Search files and folders" } else { "Search" });
 
         let foot = self.strip(app, e, ui, r);
-        let foot = self.update_card(app, ui, r.with_max_y(foot));
+        let foot = self.update_card(app, e, ui, r.with_max_y(foot));
         let list = Rect::from_min_max(pos2(r.left(), f.bottom() + 8.0), pos2(r.right(), foot));
         let sums = self.sums.lock().clone();
         let mut all: Vec<(Item, Sum)> = e.look(|ix| ix.children(Id::ROOT).filter(|i| i.is_dir() && !hidden(i)).cloned().collect::<Vec<_>>()).into_iter().map(|i| (sums.of.get(&i.id).cloned().unwrap_or_default(), i)).map(|(s, i)| (i, s)).collect();
@@ -1369,7 +1406,7 @@ impl Files {
 
     fn folder_menu(&mut self, e: &Engine, q: &Response, t: &Th, i: &Item, mounted: bool) {
         let mut a = None;
-        q.context_menu(|ui| a = folder_items(ui, t, i, mounted, self.sync_of(e, i.id)));
+        q.context_menu(|ui| a = folder_items(e, ui, t, i, mounted, self.sync_of(e, i.id)));
         self.acts.extend(a);
     }
 
@@ -1411,6 +1448,7 @@ impl Files {
         let (done, all) = self.transfers.iter().filter(|x| !matches!(x.state, Going2::Failed(_))).fold((whole, whole), |a, x| (a.0 + x.done, a.1 + x.size));
         let any = |up: bool| self.transfers.iter().any(|x| x.state == Going2::Now && (x.kind == Way::Up) == up);
         let (up, down) = (any(true), any(false));
+        let sealing = self.transfers.iter().all(|x| x.state != Going2::Now || x.kind == Way::Seal);
         let mut d = Doing { head: String::new(), share: None, bad: false, trouble: false, ready, moves: false, down: down && !up, left, failed, gone: n as usize, done, all };
         if let Some(p) = problem {
             (d.head, d.bad, d.trouble) = (p, true, true);
@@ -1427,6 +1465,7 @@ impl Files {
                 _ if app.set.paused => "Paused".into(),
                 _ if waited > 3 => format!("Telegram asks to wait {waited} s"),
                 (true, false) => "Uploading".into(),
+                (false, true) if sealing => "Getting files to encrypt".into(),
                 (false, true) => "Saving".into(),
                 (true, true) => "Uploading and saving".into(),
                 _ => "Waiting".into(),
@@ -1573,6 +1612,9 @@ impl Files {
                 if item(ui, &t, Ic::Pack, "Add a folder…") {
                     a = Some(Act::AddFolder);
                 }
+                if item(ui, &t, Ic::Plane, "From Telegram…") {
+                    a = Some(Act::FromTelegram);
+                }
                 if item(ui, &t, Ic::Copy, "Paste") {
                     a = Some(Act::Paste);
                 }
@@ -1711,14 +1753,14 @@ impl Files {
             let mounted = app.shows_folder();
             let mut a = None;
             egui::Popup::menu(&q).show(|ui| {
-                for (i, name, x) in [(Ic::Folder, "New folder", Act::NewFolder), (Ic::Clip, "Add files…", Act::AddFiles), (Ic::Pack, "Add a folder…", Act::AddFolder)] {
+                for (i, name, x) in [(Ic::Folder, "New folder", Act::NewFolder), (Ic::Clip, "Add files…", Act::AddFiles), (Ic::Pack, "Add a folder…", Act::AddFolder), (Ic::Plane, "From Telegram…", Act::FromTelegram)] {
                     if item(ui, &t, i, name) {
                         a = Some(x);
                     }
                 }
                 if let Some(i) = &here {
                     gap(ui, &t);
-                    a = folder_items(ui, &t, i, mounted, self.sync_of(e, i.id)).or(a.take());
+                    a = folder_items(e, ui, &t, i, mounted, self.sync_of(e, i.id)).or(a.take());
                 }
             });
             self.acts.extend(a);
@@ -1916,6 +1958,9 @@ impl Files {
             }
             if item(ui, &t, Ic::Folder, "A folder…") {
                 a = Some(Act::AddFolder);
+            }
+            if item(ui, &t, Ic::Plane, "From Telegram…") {
+                a = Some(Act::FromTelegram);
             }
         });
         let w = wide(ui, "New folder");
@@ -2329,6 +2374,9 @@ impl Files {
             if (!one || r.dir || (m.here && !m.original && m.up)) && item(ui, t, Ic::Cloud, "Free up space here") {
                 a = Some(Act::Free(ids.clone()));
             }
+            if e.can_seal(&ids) && item(ui, t, Ic::Lock, "Encrypt") {
+                a = Some(Act::Seal(ids.clone()));
+            }
             gap(ui, t);
             if one && item(ui, t, Ic::Pen, "Rename") {
                 a = Some(Act::Rename(r.id));
@@ -2354,6 +2402,10 @@ impl Files {
         let c = if m.failed { t.warn } else { t.sub };
         ticks(p, right, m.up, if m.up { t.link } else { c });
         let mut x = right.x - 22.0;
+        if m.open {
+            icon(p, Ic::Unlock, pos2(x - 5.0, right.y), 13.0, t.sub);
+            x -= 16.0;
+        }
         x = text(p, pos2(x, right.y), Align2::RIGHT_CENTER, when, 12.0, W::N, t.sub, 90.0).left() - 6.0;
         if m.up {
             let (i, c, _) = whereabouts(m, t);
@@ -2376,7 +2428,7 @@ impl Files {
         // As wide as what's in it.
         let p = ui.painter();
         let wide = |s: &str, size: f32, w: W| line(p, s, size, w, t.ink, most.width()).size().x;
-        let under = wide(&s, 12.5, W::N) + wide(&when, 12.0, W::N) + 28.0 + 14.0 + if m.up { 18.0 } else { 0.0 };
+        let under = wide(&s, 12.5, W::N) + wide(&when, 12.0, W::N) + 28.0 + 14.0 + if m.up { 18.0 } else { 0.0 } + if m.open { 16.0 } else { 0.0 };
         let need = 63.0 + wide(&row.name, 13.5, W::M).max(under) + 13.0;
         let r = Rect::from_min_max(pos2(most.right() - need.clamp(220.0_f32.min(most.width()), most.width()), most.top()), most.max);
         let q = ui.interact(r, EId::unique(("row", row.id)), Sense::click_and_drag());
@@ -2490,10 +2542,13 @@ impl Files {
     fn pill(&self, p: &Painter, r: Rect, when: &str, m: Marks) {
         let mark = m.up;
         let g = line(p, when, 11.5, W::N, Color32::WHITE, 90.0).size().x;
-        let b = Rect::from_min_max(r.max - vec2(g + 32.0 + if mark { 17.0 } else { 0.0 }, 25.0), r.max - vec2(6.0, 6.0));
+        let b = Rect::from_min_max(r.max - vec2(g + 32.0 + if mark { 17.0 } else { 0.0 } + if m.open { 15.0 } else { 0.0 }, 25.0), r.max - vec2(6.0, 6.0));
         p.rect_filled(b, 9.5, Color32::from_black_alpha(120));
         ticks(p, pos2(b.right() - 5.0, b.center().y), m.up, if m.failed { DARK.warn } else { Color32::WHITE });
         let x = text(p, pos2(b.right() - 24.0, b.center().y), Align2::RIGHT_CENTER, when, 11.5, W::N, Color32::WHITE, 90.0).left();
+        if m.open {
+            icon(p, Ic::Unlock, pos2(b.left() + 11.0, b.center().y), 12.5, Color32::WHITE);
+        }
         if mark {
             icon(p, whereabouts(m, &DARK).0, pos2(x - 9.0, b.center().y), 13.0, if m.here { whereabouts(m, &DARK).1 } else { Color32::WHITE });
         }
@@ -2559,7 +2614,7 @@ impl Files {
             q.on_hover_text(format!("{}\n{s}", row.name));
         }
         let all: Vec<Marks> = l.iter().map(|i| marks[&rows[*i].id]).collect();
-        let m = Marks { up: all.iter().all(|m| m.up), here: all.iter().all(|m| m.here), original: all.iter().all(|m| m.original), keep: all.iter().all(|m| m.keep), failed: all.iter().any(|m| m.failed), paused: false };
+        let m = Marks { up: all.iter().all(|m| m.up), here: all.iter().all(|m| m.here), original: all.iter().all(|m| m.original), keep: all.iter().all(|m| m.keep), failed: all.iter().any(|m| m.failed), paused: false, open: all.iter().any(|m| m.open) };
         self.pill(ui.painter(), r, &show::local(rows[l[l.len() - 1]].added).clock(), m);
     }
 
@@ -2636,19 +2691,28 @@ impl Files {
                 }
                 let p = ui.painter();
                 let x = b.left() + 48.0;
-                let max = x_size - 84.0 - x;
+                let max = x_size - 84.0 - x - if m.open { 18.0 } else { 0.0 };
                 let mid = b.center().y;
                 if h > 40.0 {
                     let place = if row.place.is_empty() { self.top_name() } else { &row.place };
-                    text(p, pos2(x, mid - 8.0), Align2::LEFT_CENTER, &row.name, 13.0, W::M, t.ink, max);
+                    let g = text(p, pos2(x, mid - 8.0), Align2::LEFT_CENTER, &row.name, 13.0, W::M, t.ink, max);
                     text(p, pos2(x, mid + 9.0), Align2::LEFT_CENTER, place, 11.5, W::N, t.sub, max);
+                    if m.open {
+                        unlocked(ui, &t, pos2(g.right() + 11.0, mid - 8.0), &q);
+                    }
                 } else {
                     let g = text(p, pos2(x, mid), Align2::LEFT_CENTER, &row.name, 13.0, W::M, t.ink, max);
                     let extra = if row.dir { show::count(row.parts as usize, "file", "files") } else if row.facts.length > 0 { show::length(row.facts.length / 1000) } else { String::new() };
-                    if g.right() + 60.0 < x + max {
-                        text(p, pos2(g.right() + 8.0, mid + 0.5), Align2::LEFT_CENTER, &extra, 12.0, W::N, t.sub, x + max - g.right() - 8.0);
+                    let mut to = g.right() + 8.0;
+                    if m.open {
+                        unlocked(ui, &t, pos2(to + 3.0, mid), &q);
+                        to += 18.0;
+                    }
+                    if to + 52.0 < x + max {
+                        text(ui.painter(), pos2(to, mid + 0.5), Align2::LEFT_CENTER, &extra, 12.0, W::N, t.sub, x + max - to);
                     }
                 }
+                let p = ui.painter();
                 text(p, pos2(x_size, mid), Align2::RIGHT_CENTER, &if row.dir && row.parts == 0 { String::new() } else { show::size(row.size) }, 13.0, W::N, t.ink, 84.0);
                 if dates {
                     text(p, pos2(x_date, mid), Align2::LEFT_CENTER, &show::brief(if trash { row.trashed } else if changed { row.modified } else { row.added }, n), 13.0, W::N, t.sub, 94.0);
@@ -2884,6 +2948,11 @@ impl Files {
                             self.acts.push(Act::Unkeep(x.id));
                         }
                     }
+                    Way::Seal => {
+                        if put(ui, Ic::Close, "Don't encrypt this", 7) {
+                            self.acts.push(Act::DontSeal(x.id));
+                        }
+                    }
                 }
                 match &x.state {
                     Going2::Failed(_) => {
@@ -2907,6 +2976,8 @@ impl Files {
                 let p = ui.painter();
                 text(p, pos2(left, b.top() + 17.0), Align2::LEFT_CENTER, &x.name, 13.0, W::M, t.ink, right - left - 10.0);
                 let (s, ink) = match &x.state {
+                    Going2::Now if x.kind == Way::Seal => (format!("{}, to be encrypted", show::part_of(x.done, x.size)), t.link),
+                    Going2::Waiting if x.kind == Way::Seal => (format!("{}, waiting to be encrypted", show::size(x.size)), t.sub),
                     Going2::Now if x.done == 0 && x.parts <= 1 => (format!("{}, starting", show::size(x.size)), t.link),
                     Going2::Now => (format!("{}{}", show::part_of(x.done, x.size), if x.parts > 1 { format!(", part {} of {}", x.part, x.parts) } else { String::new() }), t.link),
                     Going2::Waiting => (format!("{}, waiting", show::size(x.size)), t.sub),
@@ -2961,6 +3032,9 @@ impl Files {
             f.push(("Changed", show::full(row.modified)));
             f.push(("Added", show::full(row.added)));
             f.push(("In the channel", if m.up { if row.parts > 1 { format!("{} parts", row.parts) } else { "Yes".into() } } else { "Not yet".into() }));
+            if m.open {
+                f.push(("Encrypted", "No".into()));
+            }
             f.push(("On this PC", if m.original { "Yes, the original" } else if m.keep && m.here { "Yes, kept" } else if m.keep { "On its way" } else if m.here && m.up { "Yes, a copy" } else if m.here { "Yes" } else { "No, cloud only" }.into()));
             y = self.facts(ui, &t, r, y, &f) + 14.0;
             let trash = row.trashed != 0;
@@ -2971,13 +3045,17 @@ impl Files {
             if !trash && button_at(ui, &t, Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 36.0)), if m.keep { "Don't keep on this PC" } else { "Keep on this PC" }, Kind::Soft, true).clicked() {
                 self.acts.push(Act::Keep(vec![row.id], !m.keep));
             }
+            y += 42.0;
+            if !trash && m.open && e.can_seal(&[row.id]) && button_at(ui, &t, Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 36.0)), "Encrypt", Kind::Soft, true).clicked() {
+                self.acts.push(Act::Seal(vec![row.id]));
+            }
             return;
         }
         // The folder, or the pile.
         let (name, look, folder) = match self.page {
             Page::Shelf => match e.look(|ix| ix.get(self.at.0).cloned()) {
                 Some(i) => (i.name.clone(), show::folder(&i), Some(i.id)),
-                None => (self.top_name().into(), (COLOURS[0], if self.cloud { Ic::Home } else { Ic::Drop }), Some(Id::ROOT)),
+                None => (self.top_name().into(), (COLOURS[0], self.top().1), Some(Id::ROOT)),
             },
             Page::Only(p) => (
                 p.name().to_string(),
@@ -3295,7 +3373,7 @@ fn natural(a: &str, b: &str) -> std::cmp::Ordering {
 
 /// How many pictures are in each line of an album.
 /// What can be done with a folder.
-fn folder_items(ui: &mut Ui, t: &Th, i: &Item, mounted: bool, synced: Option<(std::path::PathBuf, bool)>) -> Option<Act> {
+fn folder_items(e: &Engine, ui: &mut Ui, t: &Th, i: &Item, mounted: bool, synced: Option<(std::path::PathBuf, bool)>) -> Option<Act> {
     let mut a = None;
     if item(ui, t, Ic::Pin, if i.pinned { "Unpin" } else { "Pin to the top" }) {
         a = Some(Act::Pin(i.id, !i.pinned));
@@ -3335,6 +3413,9 @@ fn folder_items(ui: &mut Ui, t: &Th, i: &Item, mounted: bool, synced: Option<(st
     }
     if item(ui, t, Ic::Cloud, "Free up space here") {
         a = Some(Act::Free(vec![i.id]));
+    }
+    if e.can_seal(&[i.id]) && item(ui, t, Ic::Lock, "Encrypt what's in it") {
+        a = Some(Act::Seal(vec![i.id]));
     }
     gap(ui, t);
     if item_c(ui, t, Ic::Trash, "Delete", t.danger) {
@@ -3387,6 +3468,11 @@ fn whereabouts(m: Marks, t: &Th) -> (Ic, Color32, &'static str) {
         Marks { keep: true, .. } => (Ic::Get, t.link, "Coming to this PC"),
         _ => (Ic::Get, t.sub, "Cloud only"),
     }
+}
+/// The sign of a file that isn't encrypted.
+pub(super) fn unlocked(ui: &Ui, t: &Th, at: egui::Pos2, q: &Response) {
+    icon(ui.painter(), Ic::Unlock, at, 13.5, t.sub);
+    ui.interact(Rect::from_center_size(at, vec2(18.0, 22.0)), q.id.with("open"), Sense::hover()).on_hover_text("Not encrypted: it's in the channel as it was sent.");
 }
 /// The same, for when someone points at it.
 fn opens(m: Marks, size: u64) -> String {

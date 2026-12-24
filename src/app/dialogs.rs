@@ -7,6 +7,7 @@ use super::{App, Msg, show};
 use crate::engine::Engine;
 use crate::model::{Id, Item};
 use eframe::egui::{self, Align2, Color32, Id as EId, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use std::collections::HashSet;
 use std::sync::Arc;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -18,6 +19,8 @@ pub enum Dialog {
     Look { id: Id, name: String, look: (u8, u8) },
     Purge { ids: Vec<Id> },
     MoveTo { ids: Vec<Id>, search: String, at: usize },
+    /// Files that are in Telegram already, to be put on the shelf.
+    FromTelegram(FromTelegram),
     /// The recovery key, to look at again.
     Key { text: String },
     Leave,
@@ -145,6 +148,9 @@ impl Dialog {
     pub fn purge(ids: Vec<Id>) -> Dialog {
         Dialog::Purge { ids }
     }
+    pub fn from_telegram(to: Id) -> Dialog {
+        Dialog::FromTelegram(FromTelegram { to: Some(to), search: String::new(), at: 0, not: HashSet::new() })
+    }
     pub fn move_to(ids: Vec<Id>) -> Dialog {
         Dialog::MoveTo { ids, search: String::new(), at: 0 }
     }
@@ -158,6 +164,7 @@ impl Dialog {
             Dialog::Purge { .. } => vec2(400.0, 160.0),
             Dialog::ToAlbum { .. } => vec2(360.0, (134.0 + 36.0 * e.albums().len() as f32).min(full.height() - 80.0).min(430.0)),
             Dialog::MoveTo { .. } => vec2(420.0, (full.height() - 80.0).min(460.0)),
+            Dialog::FromTelegram(x) => x.size(e, full),
             Dialog::Key { .. } => vec2(480.0, 214.0),
             Dialog::Sync { .. } => vec2(450.0, 286.0),
             Dialog::Leave => vec2(430.0, 196.0),
@@ -378,74 +385,20 @@ impl Dialog {
             }
             Dialog::MoveTo { ids, search, at } => {
                 title(ui, &if ids.len() == 1 { "Move to".to_string() } else { format!("Move {} files to", ids.len()) });
-                let id = EId::unique("move search");
-                let b = Rect::from_min_size(c.min + vec2(0.0, 28.0), vec2(c.width(), 34.0));
-                field(ui, &t, b, id, search, Field { hint: "Find a folder", ..Default::default() });
-                if ui.ctx().memory(|m| m.focused().is_none()) {
-                    ui.ctx().memory_mut(|m| m.request_focus(id));
-                }
-                let w = search.trim().to_lowercase();
-                let folders: Vec<(Id, String, usize, (Color32, Ic))> = e.look(|ix| {
-                    let mut out = vec![];
-                    if "quick drop".contains(&w) {
-                        out.push((Id::ROOT, "Quick drop".to_string(), 0, (COLOURS[0], Ic::Drop)));
-                    }
-                    let mut stack: Vec<(Id, usize)> = vec![(Id::ROOT, 0)];
-                    while let Some((at, deep)) = stack.pop() {
-                        if at != Id::ROOT
-                            && let Some(i) = ix.get(at)
-                        {
-                            // Not into itself, nor below.
-                            if ids.contains(&at) || i.name.starts_with(".Trash-") {
-                                continue;
-                            }
-                            if i.name.to_lowercase().contains(&w) {
-                                out.push((at, i.name.clone(), if w.is_empty() { deep - 1 } else { 0 }, show::folder(i)));
-                            }
-                        }
-                        let kids: Vec<Id> = ix.children(at).filter(|i| i.is_dir()).map(|i| i.id).collect();
-                        stack.extend(kids.into_iter().rev().map(|k| (k, deep + 1)));
-                    }
-                    out
-                });
-                let last = folders.len().saturating_sub(1);
-                let step = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown) as i32 - i.consume_key(Modifiers::NONE, Key::ArrowUp) as i32);
-                *at = (*at as i32 + step).clamp(0, last as i32) as usize;
-                let area = Rect::from_min_max(pos2(r.left() + 10.0, b.bottom() + 8.0), pos2(r.right() - 10.0, c.bottom() - 44.0));
-                let mut to = None;
-                let mut u = ui.new_child(egui::UiBuilder::new().max_rect(area));
-                u.set_clip_rect(area);
-                egui::ScrollArea::vertical().id_salt("move").auto_shrink(false).show_rows(&mut u, 32.0, folders.len(), |ui, range| {
-                    for n in range {
-                        let (id, name, deep, look) = &folders[n];
-                        let (b, q) = ui.allocate_exact_size(vec2(area.width(), 32.0), Sense::click());
-                        if n == *at || q.hovered() {
-                            ui.painter().rect_filled(b, 8.0, if n == *at { t.pick() } else { t.soft.gamma_multiply(0.5) });
-                        }
-                        let x = b.left() + 20.0 + *deep as f32 * 18.0;
-                        badge(ui.painter(), pos2(x, b.center().y), 21.0, look.0, look.1);
-                        text(ui.painter(), pos2(x + 18.0, b.center().y), Align2::LEFT_CENTER, name, 13.0, W::M, t.ink, b.right() - x - 26.0);
-                        if q.clicked() {
-                            *at = n;
-                        }
-                        if q.double_clicked() {
-                            to = Some(*id);
-                        }
-                    }
-                });
-                if folders.is_empty() {
-                    text(ui.painter(), area.center(), Align2::CENTER_CENTER, "No folder like that", 13.0, W::N, t.sub, 300.0);
-                }
-                let (go, stop) = buttons(ui, "Move here", Kind::Main, !folders.is_empty());
+                let area = Rect::from_min_max(c.min + vec2(0.0, 28.0), pos2(c.right(), c.bottom() - 44.0));
+                let (at, sure) = folder_list(ui, &t, e, f.top(), area, search, at, &mut None, ids, false);
+                let mut to = at.clone().filter(|_| sure);
+                let (go, stop) = buttons(ui, "Move here", Kind::Main, at.is_some());
                 if go || enter {
-                    to = folders.get(*at).map(|x| x.0);
+                    to = at;
                 }
-                if let Some(to) = to {
+                if let Some(To::Is(to)) = to {
                     f.push(Act::MoveTo(std::mem::take(ids), to));
                     return false;
                 }
                 !stop
             }
+            Dialog::FromTelegram(x) => x.draw(app, e, ui, c, f, enter),
             Dialog::Key { text: key } => {
                 title(ui, "Recovery key");
                 para(ui.painter(), c.min + vec2(0.0, 26.0), "Whoever has this key and a bot in the channel can open all your files. Without it, nobody can, not even you.", 13.0, W::N, t.sub, c.width());
@@ -648,5 +601,218 @@ impl Dialog {
                 !stop
             }
         }
+    }
+}
+
+/// Where something is to go.
+#[derive(Clone)]
+enum To {
+    Is(Id),
+    /// A folder that has to be made first.
+    New(String),
+}
+
+/// A field to look for a folder, and all of them below it. Returns the one
+/// that's chosen, and whether that's to be it. `first` is what's chosen at the
+/// beginning, `but` can't be, and with `make` there may be a new one.
+#[allow(clippy::too_many_arguments)]
+fn folder_list(ui: &mut Ui, t: &Th, e: &Engine, top: (&str, Ic), r: Rect, search: &mut String, at: &mut usize, first: &mut Option<Id>, but: &[Id], make: bool) -> (Option<To>, bool) {
+    let id = EId::unique("move search");
+    let b = Rect::from_min_size(r.min, vec2(r.width(), 34.0));
+    field(ui, t, b, id, search, Field { hint: if make { "Find a folder, or name a new one" } else { "Find a folder" }, ..Default::default() });
+    if ui.ctx().memory(|m| m.focused().is_none()) {
+        ui.ctx().memory_mut(|m| m.request_focus(id));
+    }
+    let w = search.trim().to_lowercase();
+    let mut folders: Vec<(To, String, usize, (Color32, Ic))> = e.look(|ix| {
+        let mut out = vec![];
+        if top.0.to_lowercase().contains(&w) {
+            out.push((To::Is(Id::ROOT), top.0.to_string(), 0, (COLOURS[0], top.1)));
+        }
+        let mut stack: Vec<(Id, usize)> = vec![(Id::ROOT, 0)];
+        while let Some((at, deep)) = stack.pop() {
+            if at != Id::ROOT
+                && let Some(i) = ix.get(at)
+            {
+                // Not into itself, nor below.
+                if but.contains(&at) || i.name.starts_with(".Trash-") {
+                    continue;
+                }
+                if i.name.to_lowercase().contains(&w) {
+                    out.push((To::Is(at), i.name.clone(), if w.is_empty() { deep - 1 } else { 0 }, show::folder(i)));
+                }
+            }
+            let kids: Vec<Id> = ix.children(at).filter(|i| i.is_dir()).map(|i| i.id).collect();
+            stack.extend(kids.into_iter().rev().map(|k| (k, deep + 1)));
+        }
+        out
+    });
+    if make
+        && !folders.iter().any(|f| f.1.to_lowercase() == w)
+        && let Some(n) = crate::model::clean_name(search.trim())
+    {
+        folders.push((To::New(n.clone()), format!("New folder “{n}”"), 0, (t.button, Ic::Plus)));
+    }
+    let area = Rect::from_min_max(pos2(r.left() - 10.0, b.bottom() + 8.0), pos2(r.right() + 10.0, r.bottom()));
+    let mut scroll = egui::ScrollArea::vertical().id_salt("move").auto_shrink(false);
+    if let Some(n) = first.take().and_then(|x| folders.iter().position(|f| matches!(f.0, To::Is(i) if i == x))) {
+        *at = n;
+        scroll = scroll.vertical_scroll_offset((n as f32 * 32.0 - area.height() / 2.0 + 16.0).max(0.0));
+    }
+    let last = folders.len().saturating_sub(1);
+    let step = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown) as i32 - i.consume_key(Modifiers::NONE, Key::ArrowUp) as i32);
+    *at = (*at as i32 + step).clamp(0, last as i32) as usize;
+    let mut sure = false;
+    let mut u = ui.new_child(egui::UiBuilder::new().max_rect(area));
+    u.set_clip_rect(area);
+    scroll.show_rows(&mut u, 32.0, folders.len(), |ui, range| {
+        for n in range {
+            let (_, name, deep, look) = &folders[n];
+            let (b, q) = ui.allocate_exact_size(vec2(area.width(), 32.0), Sense::click());
+            if n == *at || q.hovered() {
+                ui.painter().rect_filled(b, 8.0, if n == *at { t.pick() } else { t.soft.gamma_multiply(0.5) });
+            }
+            let x = b.left() + 20.0 + *deep as f32 * 18.0;
+            badge(ui.painter(), pos2(x, b.center().y), 21.0, look.0, look.1);
+            text(ui.painter(), pos2(x + 18.0, b.center().y), Align2::LEFT_CENTER, name, 13.0, W::M, t.ink, b.right() - x - 26.0);
+            if q.clicked() {
+                *at = n;
+            }
+            sure |= q.double_clicked();
+        }
+    });
+    if folders.is_empty() {
+        text(ui.painter(), area.center(), Align2::CENTER_CENTER, "No folder like that", 13.0, W::N, t.sub, 300.0);
+    }
+    (folders.get(*at).map(|f| f.0.clone()), sure)
+}
+
+/// Waits for files that are passed on to the channel, and puts them in a
+/// folder.
+pub struct FromTelegram {
+    /// The folder to begin with.
+    to: Option<Id>,
+    search: String,
+    at: usize,
+    /// Those that aren't to be added now.
+    not: HashSet<i32>,
+}
+
+impl FromTelegram {
+    const LINE: f32 = 27.0;
+
+    fn size(&self, e: &Engine, full: Rect) -> egui::Vec2 {
+        match e.stray_count() {
+            0 => vec2(450.0, 318.0),
+            n => vec2(460.0, (330.0 + Self::LINE * n.min(7) as f32).min(full.height() - 50.0)),
+        }
+    }
+
+    fn draw(&mut self, app: &mut App, e: &Arc<Engine>, ui: &mut Ui, c: Rect, f: &mut Files, enter: bool) -> bool {
+        let t = app.t;
+        e.expect_strays();
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+        let l = e.strays();
+        text(ui.painter(), c.min + vec2(0.0, 9.0), Align2::LEFT_CENTER, "Add files from Telegram", 16.0, W::B, t.ink, c.width());
+        let foot = c.bottom() - 34.0;
+        if l.is_empty() {
+            let name = if app.set.channel_title.is_empty() { "your channel".into() } else { format!("“{}”", app.set.channel_title) };
+            let mut y = c.top() + 36.0;
+            for (n, s) in ["In any chat in Telegram, select the files and press Forward.".to_string(), format!("Send them to {name}, the channel of your shelf."), "They show up here. Nothing is uploaded again.".into()].iter().enumerate() {
+                ui.painter().circle_filled(pos2(c.left() + 11.0, y + 9.0), 11.0, mix(t.side, t.accent, 0.22));
+                text(ui.painter(), pos2(c.left() + 11.0, y + 9.0), Align2::CENTER_CENTER, &(n + 1).to_string(), 12.0, W::B, t.link, 20.0);
+                y += para(ui.painter(), pos2(c.left() + 34.0, y), s, 13.5, W::N, t.ink, c.width() - 34.0).height().max(19.0) + 11.0;
+            }
+            y += 2.0;
+            y += para(ui.painter(), pos2(c.left(), y), "They stay as they were sent, so they aren't encrypted. You can encrypt them later. Pictures sent as photos are the smaller versions Telegram keeps.", 12.5, W::N, t.sub, c.width()).height();
+            let all = e.looks_for_all();
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
+            let turn = ui.input(|i| i.time) as f32 * 4.0;
+            let dots: Vec<_> = (0..=16).map(|n| pos2(c.left() + 8.0, foot + 17.0) + egui::Vec2::angled(turn + n as f32 * 0.25) * 6.5).collect();
+            ui.painter().add(egui::Shape::line(dots, Stroke::new(2.0, t.accent)));
+            text(ui.painter(), pos2(c.left() + 24.0, foot + 17.0), Align2::LEFT_CENTER, if all { "Looking through the channel…" } else { "Waiting for files…" }, 13.0, W::M, t.sub, 220.0);
+            let label = "Look for files that are there already";
+            if !all && button_at(ui, &t, Rect::from_min_size(pos2(c.left() - 14.0, y + 4.0), vec2(wide(ui, label), 30.0)), label, Kind::Link, true).clicked() {
+                e.look_for_all_strays();
+            }
+            return !button_at(ui, &t, Rect::from_min_size(pos2(c.right() - 78.0, foot), vec2(78.0, 34.0)), "Close", Kind::Soft, true).clicked();
+        }
+
+        self.not.retain(|m| l.iter().any(|s| s.msg == *m));
+        let some: Vec<i32> = l.iter().filter(|s| !self.not.contains(&s.msg)).map(|s| s.msg).collect();
+        let bytes: u64 = l.iter().filter(|s| !self.not.contains(&s.msg)).map(|s| s.size).sum();
+        // All or none of them.
+        let label = if self.not.is_empty() { "Choose none" } else { "Choose all" };
+        let w = wide(ui, label);
+        if button_at(ui, &t, Rect::from_min_size(pos2(c.right() - w + 14.0, c.top() - 5.0), vec2(w, 28.0)), label, Kind::Link, true).clicked() {
+            self.not = if self.not.is_empty() { l.iter().map(|s| s.msg).collect() } else { HashSet::new() };
+        }
+        let h = Self::LINE * l.len().min(7) as f32;
+        let least = c.bottom() - 34.0 - 14.0 - 170.0;
+        let area = Rect::from_min_max(pos2(c.left() - 8.0, c.top() + 30.0), pos2(c.right() + 8.0, (c.top() + 30.0 + h).min(least)));
+        let mut u = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        u.set_clip_rect(area);
+        egui::ScrollArea::vertical().id_salt("strays").auto_shrink(false).show_rows(&mut u, Self::LINE, l.len(), |ui, range| {
+            for s in &l[range] {
+                let (b, q) = ui.allocate_exact_size(vec2(area.width(), Self::LINE), Sense::click());
+                named(&q, &s.name);
+                if q.hovered() || q.has_focus() {
+                    ui.painter().rect_filled(b, 6.0, t.ink.gamma_multiply(0.06));
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let (on, p) = (!self.not.contains(&s.msg), ui.painter());
+                let k = Rect::from_center_size(pos2(b.left() + 17.0, b.center().y), vec2(17.0, 17.0));
+                if on {
+                    p.rect_filled(k, 5.0, t.button);
+                    super::files::check(p, k.center(), 7.5, Th::ON);
+                } else {
+                    p.rect(k, 5.0, t.field, Stroke::new(1.5, t.sub), StrokeKind::Inside);
+                }
+                let kind = crate::media::kind(&s.name);
+                icon(p, show::kind_icon(kind), pos2(b.left() + 41.0, b.center().y), 15.0, show::kind_colour(kind));
+                let g = text(p, pos2(b.right() - 12.0, b.center().y), Align2::RIGHT_CENTER, &show::size(s.size), 12.0, W::N, t.sub, 90.0);
+                text(p, pos2(b.left() + 55.0, b.center().y), Align2::LEFT_CENTER, &s.name, 13.0, W::N, if on { t.ink } else { t.sub }, g.left() - b.left() - 65.0);
+                if q.clicked() && !self.not.remove(&s.msg) {
+                    self.not.insert(s.msg);
+                }
+            }
+        });
+        let y = area.bottom() + 10.0;
+        text(ui.painter(), pos2(c.left(), y + 8.0), Align2::LEFT_CENTER, "Put them in", 12.0, W::M, t.sub, 200.0);
+        let (to, sure) = folder_list(ui, &t, e, f.top(), Rect::from_min_max(pos2(c.left(), y + 22.0), pos2(c.right(), foot - 12.0)), &mut self.search, &mut self.at, &mut self.to, &[], true);
+
+        let label = if some.is_empty() { "Add".into() } else { format!("Add {}", show::count(some.len(), "file", "files")) };
+        let w = wide(ui, &label).max(90.0);
+        let go = Rect::from_min_size(pos2(c.right() - w, foot), vec2(w, 34.0));
+        let x = wide(ui, "Later");
+        let stop = button_at(ui, &t, Rect::from_min_size(pos2(go.left() - 8.0 - x, foot), vec2(x, 34.0)), "Later", Kind::Link, true).clicked();
+        text(ui.painter(), pos2(c.left(), foot + 17.0), Align2::LEFT_CENTER, &if some.is_empty() { String::new() } else { show::size(bytes) }, 12.5, W::N, t.sub, 120.0);
+        if (button_at(ui, &t, go, &label, Kind::Main, !some.is_empty()).clicked() || sure || enter)
+            && !some.is_empty()
+            && let Some(to) = to
+        {
+            let to = match to {
+                To::Is(id) => id,
+                To::New(name) => e.new_folder(Id::ROOT, &name).unwrap_or(Id::ROOT),
+            };
+            self.search.clear();
+            self.to = Some(to);
+            let place = if to == Id::ROOT { f.top().0.into() } else { e.look(|ix| ix.get(to).map(|i| i.name.clone())).unwrap_or_default() };
+            let rest = some.len() < l.len();
+            let (e, post) = (e.clone(), app.post.clone());
+            app.rt.spawn(async move {
+                post.send(Msg::Say(match e.take_strays(&some, to).await {
+                    Ok(0) => "Those are no longer in the channel.".into(),
+                    Ok(n) => format!("Added {} to {place}", show::count(n, "file", "files")),
+                    Err(e) => e.to_string(),
+                }));
+            });
+            // The others may go somewhere else.
+            if !rest {
+                f.push(Act::Go(to));
+            }
+            return rest;
+        }
+        !stop
     }
 }

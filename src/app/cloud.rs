@@ -206,7 +206,7 @@ impl Files {
         }
         let mut a = None;
         egui::Popup::menu(&q).show(|ui| {
-            for (i, name, x) in [(Ic::Clip, "Add files…", Act::AddFiles), (Ic::Pack, "Add a folder…", Act::AddFolder), (Ic::Folder, "New folder", Act::NewFolder)] {
+            for (i, name, x) in [(Ic::Clip, "Add files…", Act::AddFiles), (Ic::Pack, "Add a folder…", Act::AddFolder), (Ic::Plane, "From Telegram…", Act::FromTelegram), (Ic::Folder, "New folder", Act::NewFolder)] {
                 if item(ui, &t, i, name) {
                     a = Some(x);
                 }
@@ -217,7 +217,7 @@ impl Files {
 
         // What moves is shown by the ring. Here is what has to be read.
         let foot = if self.doing(app, e).is_some_and(|d| d.trouble || d.left == 0) { self.strip(app, e, ui, r) } else { r.bottom() };
-        let foot = self.update_card(app, ui, r.with_max_y(foot));
+        let foot = self.update_card(app, e, ui, r.with_max_y(foot));
         self.tree.build(e, self.at.0);
         let mut tree = std::mem::take(&mut self.tree);
         let y = r.top() + 64.0;
@@ -463,6 +463,10 @@ impl Files {
             let at = pos2(edge - 5.0, b.bottom() - 15.0);
             icon(p, i, at, 14.0, c);
             ui.interact(Rect::from_center_size(at, vec2(20.0, 22.0)), q.id.with("where"), Sense::hover()).on_hover_text(opens(m, row.size));
+            edge -= 18.0;
+        }
+        if m.open {
+            super::unlocked(ui, t, pos2(edge - 5.0, b.bottom() - 15.0), q);
             edge -= 18.0;
         }
         text(p, pos2(x, b.bottom() - 34.0), Align2::LEFT_CENTER, &row.name, 13.0, W::M, t.ink, right - x);

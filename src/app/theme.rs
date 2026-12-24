@@ -525,6 +525,8 @@ icons! {
     Key "M9.500 10.500a4 4 0 1 0 0 .1M9.500 10.500H20M17 10.500v3.500"
     Copy "M9 9h11v11H9zM15 9V4H4v11h5"
     Lock "M6 11h12v9H6zM8.500 11V8a3.500 3.500 0 0 1 7 0v3M12 14.500v2"
+    Unlock "M6 11h12v9H6zM8.500 11V7a3.500 3.500 0 0 1 6.800-1.200M12 14.500v2"
+    Plane "M21 4L3 11.500l6.500 2.500L12 20.500zM9.500 14L21 4"
     Link "M10 14l4-4M8 11l-2 2a3.500 3.500 0 0 0 5 5l2-2M16 13l2-2a3.500 3.500 0 0 0-5-5l-2 2"
     Eye "M2.500 12C5 7.500 8.500 5.500 12 5.500S19 7.500 21.500 12C19 16.500 15.500 18.500 12 18.500S5 16.500 2.500 12M12 9a3 3 0 1 0 0 6a3 3 0 0 0 0-6"
     Sun "M12 8a4 4 0 1 0 0 8a4 4 0 0 0 0-8M12 3v1.500M12 19.500V21M3 12h1.500M19.500 12H21M5.600 5.600l1 1M17.400 17.400l1 1M5.600 18.400l1-1M17.400 6.600l1-1"
@@ -891,7 +893,7 @@ mod tests {
 
     #[test]
     fn every_icon_stays_in_its_square() {
-        for i in super::FOLDER_ICONS.iter().copied().chain([super::Ic::Search, super::Ic::Clip, super::Ic::Moon, super::Ic::Undo, super::Ic::Retry, super::Ic::Key, super::Ic::Lock, super::Ic::Link, super::Ic::Eye, super::Ic::Sun, super::Ic::Info]) {
+        for i in super::FOLDER_ICONS.iter().copied().chain([super::Ic::Search, super::Ic::Clip, super::Ic::Moon, super::Ic::Undo, super::Ic::Retry, super::Ic::Key, super::Ic::Lock, super::Ic::Unlock, super::Ic::Plane, super::Ic::Link, super::Ic::Eye, super::Ic::Sun, super::Ic::Info]) {
             for l in super::trace(i.path()) {
                 assert!(l.iter().all(|p| (1.0..=23.0).contains(&p.x) && (1.0..=23.0).contains(&p.y)), "{i:?} {l:?}");
             }

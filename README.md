@@ -21,6 +21,7 @@ Encrypted cloud storage in your own private Telegram channel, as a Linux app and
 **Files**
 - Drag and drop, search, sorting, trash, duplicates, first pages of PDFs
 - Copy pictures and files to other programs, and paste files or screenshots with Ctrl+V
+- Bring in files that are already in Telegram: forward them to the channel and pick a folder, nothing is uploaded again
 - Copy a folder once, or keep it synced: new and changed files go up by themselves
 - The shelf as a folder, `~/Teleshelf`, and entries in Dolphin's right-click menu (both optional)
 - Files that are still on your PC open from there, without a download
@@ -92,6 +93,7 @@ At the end you get a **recovery key**. Keep it somewhere other than this compute
 
 - **One tick:** only on this computer so far. **Two ticks:** in the channel.
 - Syncing goes one way, from the PC to the shelf. Deleting on one side doesn't delete on the other.
+- Files you forward from other chats stay as they were sent, with an open lock beside them. *Encrypt* in their menu sends them again, encrypted.
 - Copies and previews on your computer aren't encrypted. Use an encrypted disk if that matters to you.
 - A click opens. To choose files, point at one and click its small box. **Ctrl+L** locks, **Ctrl+Q** quits.
 

@@ -8,6 +8,7 @@ mod list;
 mod origin;
 mod own;
 mod spare;
+mod stray;
 #[cfg(test)]
 mod tests;
 mod up;
@@ -18,6 +19,7 @@ pub use check::{Checked, Found, Step};
 pub use list::{Fit, Restore, fits};
 pub use own::Album;
 pub use spare::SpareState;
+pub use stray::Stray;
 pub use work::Work;
 
 pub use backup::{Backup, Pace};
@@ -258,6 +260,8 @@ pub struct Engine {
     pub near_turn: AtomicU64,
     /// Those that a preview can't be made of.
     no_thumb: Mutex<std::collections::HashSet<Id>>,
+    /// The same of those Telegram has no preview of.
+    no_theirs: Mutex<std::collections::HashSet<Id>>,
     /// So many previews are made at once for files that are up already.
     drawing: Semaphore,
     up_rate: Throttle,
@@ -270,6 +274,13 @@ pub struct Engine {
     go_list: Notify,
     go_small: Notify,
     go_spare: Notify,
+    go_stray: Notify,
+    go_seal: Notify,
+    strays: Mutex<Vec<Stray>>,
+    /// Someone's waiting for files to show up in the channel, until then.
+    expecting: Mutex<Option<Instant>>,
+    /// The whole channel is to be looked through again.
+    all_strays: AtomicBool,
     spare_problem: Mutex<Option<String>>,
     pub paused: AtomicBool,
     ready: tokio::sync::watch::Sender<bool>,
@@ -302,6 +313,8 @@ pub enum Way {
     /// Saving a copy; the number is for [`Engine::drop_get`].
     Copy(u64),
     Keep,
+    /// Coming here to be sent again, encrypted.
+    Seal,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -324,6 +337,8 @@ pub struct Marks {
     pub keep: bool,
     pub failed: bool,
     pub paused: bool,
+    /// In the channel as somebody else sent it, not encrypted.
+    pub open: bool,
 }
 
 /// Something to tell the person.
@@ -386,6 +401,7 @@ impl Engine {
             looking_near: Default::default(),
             near_turn: Default::default(),
             no_thumb: Default::default(),
+            no_theirs: Default::default(),
             drawing: Semaphore::new(2),
             up_rate: Default::default(),
             down_rate: Default::default(),
@@ -396,6 +412,11 @@ impl Engine {
             go_list: Notify::new(),
             go_small: Notify::new(),
             go_spare: Notify::new(),
+            go_stray: Notify::new(),
+            go_seal: Notify::new(),
+            strays: Default::default(),
+            expecting: Default::default(),
+            all_strays: Default::default(),
             spare_problem: Default::default(),
             paused: AtomicBool::new(false),
             ready: tokio::sync::watch::channel(false).0,
@@ -450,6 +471,14 @@ impl Engine {
         {
             let e = e.clone();
             tasks.push(self.rt.spawn(async move { e.run_spare().await }).abort_handle());
+        }
+        {
+            let e = e.clone();
+            tasks.push(self.rt.spawn(async move { e.run_strays().await }).abort_handle());
+        }
+        {
+            let e = e.clone();
+            tasks.push(self.rt.spawn(async move { e.run_seal().await }).abort_handle());
         }
         for lane in 0..up::LANES {
             let e = e.clone();
@@ -561,6 +590,7 @@ impl Engine {
                     keep: h.is_some_and(|h| h.keep),
                     failed: p.is_some_and(|p| p.failed.is_some()),
                     paused: p.is_some_and(|p| p.paused),
+                    open: st.index.get(*id).is_some_and(Item::is_open),
                 }
             })
             .collect()
@@ -613,6 +643,15 @@ impl Engine {
                 GetKind::Keep => st.index.get(g.id).map_or(String::new(), |i| i.name.clone()),
             };
             out.push((g.queued, Transfer { id: g.id, name, done, size: g.content.size, state, part: 1, parts: 1, kind }));
+        }
+        for (n, id) in self.sealing(&st.index).into_iter().enumerate() {
+            let Some((i, c)) = st.index.get(id).and_then(|i| Some((i, i.content.as_ref()?))) else { continue };
+            // From now on it's on its way up.
+            if st.here.get(&id).is_some_and(|h| h.pending.is_some()) {
+                continue;
+            }
+            let state = if paused { Going2::Paused } else if n == 0 { Going2::Now } else { Going2::Waiting };
+            out.push((i64::MAX, Transfer { id, name: i.name.clone(), done: self.cache.peek(c.sid, c.size).map_or(0, |b| b.held()), size: c.size, state, part: 1, parts: 1, kind: Way::Seal }));
         }
         // The rest was deleted before it was done.
         if out.is_empty() && st.batch != (0, 0) {

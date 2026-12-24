@@ -1112,3 +1112,152 @@ async fn synced_folders_have_their_own_times() {
     a.all_up().await;
     assert_eq!(a.text("Saves/one.sav").await, b"again");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn files_from_other_chats_are_taken_where_they_lie() {
+    let w = world();
+    let a = pc(&w.fake, &w.key);
+    until("ready", || a.e.is_ready()).await;
+    let (p, own) = w.file("mine.bin", 5000);
+    a.e.add_path(Id::ROOT, &p);
+    a.all_up().await;
+    // Around every edge: of blocks, pages and megabytes.
+    let sizes = [1, 4096, BLOCK_PLAIN - 1, BLOCK_PLAIN, BLOCK_PLAIN + 1, 1 << 20, 5 * BLOCK_PLAIN + 333, 9 << 20];
+    let sent: Vec<(String, Vec<u8>, i32)> = sizes
+        .iter()
+        .map(|n| {
+            let (name, b) = (format!("f{n}.bin"), noise(*n));
+            let m = w.fake.forward(&name, &b);
+            (name, b, m)
+        })
+        .collect();
+    let photo = w.fake.forward("", &noise(3000));
+    let count = w.fake.count();
+    a.e.look_for_strays();
+    until("finding them", || a.e.stray_count() == 9).await;
+    let l = a.e.strays();
+    assert!(l[8].msg == photo && l[8].name.starts_with("Photo 2023-11-1") && l[8].name.ends_with(".jpg"), "{}", l[8].name);
+
+    // One was deleted meanwhile, one isn't wanted.
+    w.fake.delete(&[photo]).await.unwrap();
+    a.e.leave_strays(&[sent[0].2]);
+    let to = a.e.new_folder(Id::ROOT, "From Telegram").unwrap();
+    let all: Vec<i32> = l.iter().map(|s| s.msg).filter(|m| *m != sent[0].2).collect();
+    let before = w.fake.sent.load(Relaxed);
+    assert_eq!(a.e.take_strays(&all, to).await.unwrap(), 7);
+    assert_eq!(a.e.take_strays(&all, to).await.unwrap(), 0);
+    assert_eq!((a.e.stray_count(), w.fake.sent.load(Relaxed)), (0, before));
+    for (name, b, _) in &sent[1..] {
+        assert!(a.text(&format!("From Telegram/{name}")).await == *b, "{name}");
+    }
+    assert!(a.e.verify(|_, _| {}).await.unwrap().is_empty());
+    assert_eq!(w.fake.count(), count - 1);
+    // Two of the same size, with no checksums, aren't the same.
+    let more = [w.fake.forward("x", &noise(4096)), w.fake.forward("y", &noise(4096))];
+    a.e.look_for_strays();
+    until("two more", || a.e.stray_count() == 2).await;
+    a.e.take_strays(&more, to).await.unwrap();
+    assert!(a.e.twins().is_empty());
+    // And nothing with that size counts as safe to delete here.
+    let dir = crate::test_dir();
+    std::fs::write(dir.path().join("f4096.bin"), &sent[1].1).unwrap();
+    let r = a.e.clone().check_folder(dir.path().into(), |_| {}).await.unwrap();
+    assert!(r.safe.is_empty() && r.missing.len() == 1);
+    a.e.publish().await.unwrap();
+
+    // On another computer: read from the middle, saved whole.
+    let b = pc(&w.fake, &w.key);
+    until("restoring", || b.e.is_ready()).await;
+    assert_eq!(b.paths(), a.paths());
+    let (name, bytes, _) = &sent[7];
+    let id = b.e.look(|ix| ix.find(&format!("From Telegram/{name}"))).unwrap();
+    assert!(b.e.is_open(id) && !b.e.is_open(b.e.look(|ix| ix.find("mine.bin")).unwrap()));
+    assert_eq!(b.e.read(id, 3_000_001, 100_000, Duration::from_secs(5)).await.unwrap(), bytes[3_000_001..3_100_001]);
+    let out = crate::test_dir();
+    b.e.save_copies(&[id], out.path());
+    until("saving", || b.e.transfers().is_empty()).await;
+    assert!(std::fs::read(out.path().join(name)).unwrap() == *bytes);
+    // It only knows of the one that was left.
+    until("the one", || b.e.stray_count() == 1).await;
+    b.e.stop(Duration::ZERO).await;
+
+    // The spare channel has them too.
+    a.e.set_spare(Some((2, "Spare".into())));
+    until("the copies", || a.e.spare_state().is_some_and(|s| s.whole > 0 && s.there == s.of)).await;
+    let c = pc(&w.fake.spare(), &w.key);
+    until("the spare", || c.e.is_ready()).await;
+    assert!(c.text(&format!("From Telegram/{name}")).await == *bytes && c.text("mine.bin").await == own);
+
+    // Moved to the spare, one that wasn't copied goes up sealed.
+    let id = a.e.look(|ix| ix.find("From Telegram/x")).unwrap();
+    let x = a.text("From Telegram/x").await;
+    let mut m = a.e.copies();
+    m.remove(&more[0]);
+    a.e.keep_copies(&m);
+    assert_eq!(a.e.move_to_spare().await.unwrap().2, 0);
+    let a = a.restart(&w.fake.spare(), &w.key).await;
+    until("ready there", || a.e.is_ready()).await;
+    a.all_up().await;
+    assert!(!a.e.is_open(id) && a.text("From Telegram/x").await == x);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn files_from_other_chats_can_be_sealed() {
+    let w = world();
+    let a = pc(&w.fake, &w.key);
+    until("ready", || a.e.is_ready()).await;
+    let to = a.e.new_folder(Id::ROOT, "In").unwrap();
+    let sent: Vec<(String, Vec<u8>, i32)> = [10, 777_777, 5 * BLOCK_PLAIN + 1]
+        .iter()
+        .map(|n| {
+            let (name, b) = (format!("f{n}"), noise(*n));
+            let m = w.fake.forward(&name, &b);
+            (name, b, m)
+        })
+        .collect();
+    a.e.look_for_strays();
+    until("finding them", || a.e.stray_count() == 3).await;
+    let msgs: Vec<i32> = sent.iter().map(|s| s.2).collect();
+    assert_eq!(a.e.take_strays(&msgs, to).await.unwrap(), 3);
+    a.e.publish().await.unwrap();
+
+    // Cut off in the middle, it goes on. What's there stays there till then.
+    w.fake.slow.store(150, Relaxed);
+    a.e.seal(&[to]);
+    until("the first", || !a.e.is_open(a.e.look(|ix| ix.find("In/f10")).unwrap())).await;
+    let a = a.restart(&w.fake, &w.key).await;
+    assert!(w.fake.ids().contains(&msgs[2]));
+    w.fake.slow.store(0, Relaxed);
+    let ids: Vec<Id> = sent.iter().map(|s| a.e.look(|ix| ix.find(&format!("In/{}", s.0))).unwrap()).collect();
+    until("all of them", || ids.iter().all(|i| !a.e.is_open(*i))).await;
+    a.all_up().await;
+    a.e.publish().await.unwrap();
+    until("the open ones to go", || msgs.iter().all(|m| !w.fake.ids().contains(m))).await;
+    for m in w.fake.ids() {
+        let b = std::fs::read(w.fake.doc_path(m)).unwrap();
+        assert!(!b.windows(10).any(|x| x == sent[0].1.as_slice()));
+    }
+    // Even without the list they come back now.
+    w.fake.delete(&a.e.list_messages()).await.unwrap();
+    a.e.stop(Duration::ZERO).await;
+    let b = pc(&w.fake, &w.key);
+    until("restoring", || b.e.is_ready()).await;
+    for (name, bytes, _) in &sent {
+        assert!(b.text(&format!("In/{name}")).await == *bytes, "{name}");
+    }
+
+    // Changing one's mind.
+    let m = w.fake.forward("big", &noise(20 * BLOCK_PLAIN));
+    b.e.look_for_strays();
+    until("one more", || b.e.stray_count() == 1).await;
+    b.e.take_strays(&[m], Id::ROOT).await.unwrap();
+    let id = b.e.look(|ix| ix.find("big")).unwrap();
+    w.fake.slow.store(100, Relaxed);
+    b.e.seal(&[id]);
+    until("beginning", || b.e.transfers().iter().any(|t| t.kind == Way::Seal && t.done > 0)).await;
+    b.e.dont_seal(id);
+    until("stopping", || b.e.transfers().is_empty()).await;
+    w.fake.slow.store(0, Relaxed);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(b.e.is_open(id) && w.fake.ids().contains(&m));
+}

@@ -106,6 +106,16 @@ impl Content {
     pub fn new(size: u64, part_blocks: u32) -> Content {
         Content { sid: Id::new(), made: now(), size, key: Key::new_random(), part_blocks, parts: vec![], preview: None, facts: Facts::default() }
     }
+    /// A file as somebody else sent it to the channel: one message, and not
+    /// sealed. There's no field for that, as older versions read these too;
+    /// its key is all zeros. Its checksum isn't known.
+    pub fn plain(msg: i32, size: u64, facts: Facts) -> Content {
+        let parts = vec![Part { msg, bytes: size, hash: [0; 32] }];
+        Content { key: Key([0; 32]), parts, facts, ..Content::new(size, 1 << 20) }
+    }
+    pub fn is_sealed(&self) -> bool {
+        self.key.0 != [0; 32]
+    }
     pub fn part_plain(&self) -> u64 {
         self.part_blocks as u64 * BLOCK_PLAIN as u64
     }
@@ -159,6 +169,10 @@ impl Item {
     }
     pub fn is_up(&self) -> bool {
         self.content.as_ref().is_none_or(Content::is_up)
+    }
+    /// In the channel as somebody else sent it, not sealed.
+    pub fn is_open(&self) -> bool {
+        self.content.as_ref().is_some_and(|c| !c.is_sealed())
     }
 }
 

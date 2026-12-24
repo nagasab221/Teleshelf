@@ -77,6 +77,34 @@ impl Fake {
         self.dir.join(format!("{id}.doc"))
     }
 
+    /// As if somebody passed a file on to the channel. Without a name it's a
+    /// photo.
+    pub fn forward(&self, name: &str, bytes: &[u8]) -> i32 {
+        let mut book = self.book.lock();
+        let id = book.next;
+        book.next += 1;
+        std::fs::write(self.doc_path(id), bytes).expect("saving");
+        book.messages.insert(id, ("a caption".into(), Some(bytes.len() as u64), name.into(), i64::from_le_bytes(crate::crypto::random())));
+        self.save(&book);
+        id
+    }
+    /// The same with everything that's put in its folder `forward`, to try the
+    /// window with.
+    fn take_forwards(&self) {
+        for f in std::fs::read_dir(self.dir.join("forward")).into_iter().flatten().flatten() {
+            let name = f.file_name().to_string_lossy().into_owned();
+            let bytes = std::fs::read(f.path()).expect("reading");
+            let _ = std::fs::remove_file(f.path());
+            self.forward(if name.starts_with("photo-") { "" } else { &name }, &bytes);
+        }
+    }
+    pub async fn preview(&self, msg: i32, p: Patience) -> Result<Option<Vec<u8>>> {
+        self.trip(0, p).await?;
+        let name = self.book.lock().messages.get(&msg).map(|m| m.2.clone()).unwrap_or_default();
+        let (path, name) = (self.doc_path(msg), if name.is_empty() { "a.jpg".into() } else { name });
+        Ok(tokio::task::spawn_blocking(move || crate::media::look(&path, &name).0).await.expect("looking doesn't panic"))
+    }
+
     async fn trip(&self, bytes: usize, p: Patience) -> Result<()> {
         let began = std::time::Instant::now();
         tokio::time::sleep(Duration::from_millis(self.slow.load(Relaxed))).await;
@@ -97,7 +125,7 @@ impl Fake {
     }
 
     fn message(id: i32, m: &(String, Option<u64>, String, i64)) -> Message {
-        Message { id, text: m.0.clone(), doc: m.1.map(|size| Doc::pretend(size, &m.2)) }
+        Message { id, text: m.0.clone(), doc: m.1.map(|size| Doc::pretend(size, &m.2)), date: 1_700_000_000_000 + id as i64 * 1000 }
     }
 
     fn drop_blocks(&self, blocks: &mut HashMap<(i64, i32), Vec<u8>>, file: i64) {
@@ -155,6 +183,7 @@ impl Fake {
     pub async fn messages(&self, ids: &[i32], p: Patience) -> Result<Vec<Message>> {
         assert!(ids.len() <= 100);
         self.trip(0, p).await?;
+        self.take_forwards();
         let book = self.book.lock();
         Ok(ids.iter().filter_map(|id| Some(Fake::message(*id, book.messages.get(id)?))).collect())
     }

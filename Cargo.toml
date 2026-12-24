@@ -1,6 +1,6 @@
 [package]
 name = "teleshelf"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 description = "Teleshelf: encrypted files in your own private Telegram channel, as an app and a folder"
 license = "MIT"

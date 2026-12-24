@@ -234,6 +234,12 @@ impl Engine {
         Ok(up)
     }
 
+    /// The same, to be sent again. What wasn't sealed is from now on.
+    fn anew(&self, mut c: Content) -> Content {
+        c.parts.clear();
+        if c.is_sealed() { c } else { Content { facts: c.facts, ..Content::new(c.size, self.part_blocks) } }
+    }
+
     /// Goes on with the spare channel in place of the main one, which is lost.
     /// The engine has to be opened anew afterwards, with that channel.
     /// Returns it, and how many files weren't copied in time and aren't here
@@ -263,13 +269,17 @@ impl Engine {
             }
             for id in all {
                 let Some(mut c) = st.index.get(id).and_then(|i| i.content.clone()) else { continue };
+                let was = c.sid;
                 let there = c.parts.iter_mut().fold(true, |ok, p| {
                     p.msg = copies.get(&p.msg).copied().unwrap_or(0);
                     ok && p.msg > 0
                 });
                 if !there && !going.contains(&id) && self.cache.peek(c.sid, c.size).is_some_and(|b| b.is_whole()) {
                     // It's here: send it again.
-                    c.parts.clear();
+                    c = self.anew(c);
+                    if c.sid != was && self.cache.adopt(c.sid, &self.cache.path(was)).is_ok() {
+                        self.cache.remove(was);
+                    }
                     let content = c.clone();
                     st.set_here(id, |h| h.pending = Some(Pending { content, source: Source::Cache, going: None, queued: now(), paused: false, failed: None, from: 0 }));
                 } else if !there
@@ -277,7 +287,7 @@ impl Engine {
                     && let Some((path, stamp)) = st.good_origin(&c)
                 {
                     // Or where it was added from.
-                    c.parts.clear();
+                    c = self.anew(c);
                     let content = c.clone();
                     st.set_here(id, |h| h.pending = Some(Pending { content, source: Source::File { path, stamp }, going: None, queued: now(), paused: false, failed: None, from: 0 }));
                 } else if !there && !going.contains(&id) {
