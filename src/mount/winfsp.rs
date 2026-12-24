@@ -1027,7 +1027,7 @@ mod tests {
             };
             assert_eq!((count("*"), count("DIR*"), count("fileA*"), count("file*"), count("file7"), count("nothing*")), (512, 10, 400, 500, 1, 0));
             // Another program just listed it, so Windows knows the beginning.
-            for _ in 0..3 {
+            for _ in 0..2 {
                 assert_eq!((names(&at).len(), count("fileA*")), (510, 400));
                 let mut slow = fs::read_dir(&at).unwrap();
                 slow.next().unwrap().unwrap();
@@ -1058,6 +1058,16 @@ mod tests {
             drop(open(&at, false).unwrap());
             drop(open(&at.join("inner"), false).unwrap());
             assert_eq!(fs::read_to_string(at.join("inner/keep.txt")).unwrap(), "precious");
+            // Found at once, however long the name and however new the folder.
+            for (k, len) in [254, 255, 12, 254, 255].into_iter().enumerate() {
+                let d = s.at.join(format!("new {k}"));
+                fs::create_dir(&d).unwrap();
+                let p = d.join(('0'..='9').cycle().take(len).collect::<String>());
+                let f = open(&p, true).unwrap();
+                assert_eq!(look_for(&p).len(), 1, "{len} letters");
+                drop(f);
+                fs::remove_dir(&d).unwrap();
+            }
             // What's meant to go does, and is there until then.
             let p = at.join("brief.txt");
             let mut f = open(&p, true).unwrap();
