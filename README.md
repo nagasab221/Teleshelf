@@ -44,15 +44,15 @@ Encrypted cloud storage in your own private Telegram channel, as a Linux app and
 
 ## Install
 
-Download the latest `.tar.gz` from [Releases](https://github.com/nagasab221/Teleshelf/releases/latest) (Linux, 64-bit), then:
+Paste this into a terminal (64-bit Linux):
 
 ```sh
-tar xzf teleshelf-*.tar.gz
-cd teleshelf-*/
-./install.sh
+curl -fsSL https://raw.githubusercontent.com/nagasab221/Teleshelf/main/get.sh | sh
 ```
 
-It installs for your user only, without root. `./install.sh --remove` takes it off again. Teleshelf offers new versions by itself.
+It downloads the finished program and installs it for your user only, without root. Teleshelf offers new versions by itself. To take it off again, put `-s -- --remove` after `sh`.
+
+You can also download it from [Releases](https://github.com/nagasab221/Teleshelf/releases/latest), unpack it and run `./install.sh`.
 
 <details>
 <summary>Build it yourself</summary>
