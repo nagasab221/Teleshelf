@@ -111,6 +111,9 @@ impl Engine {
     /// Goes through all of them once, and looks for those that went up before
     /// this was kept track of: beside others whose place is known.
     pub(super) fn find_origins(&self) {
+        // Before the state is locked: whoever adds a folder does it the other
+        // way round, and the two would wait for each other forever.
+        let backups = self.backups();
         let (known, places, files) = {
             let st = self.st.lock();
             let known: HashMap<Id, Origin> = st.index.origins().into_iter().map(|(id, p, (size, mtime, nanos))| (id, (p, Stamp { size, mtime, nanos }))).collect();
@@ -139,7 +142,7 @@ impl Engine {
                     learn(i.id, p);
                 }
             }
-            for b in self.backups() {
+            for b in backups {
                 places.entry(b.folder).or_default().insert(b.path);
             }
             // What's to be looked at: the content, when it was changed, and

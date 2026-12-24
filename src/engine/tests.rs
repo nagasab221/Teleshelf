@@ -1325,3 +1325,39 @@ async fn saved_copies_stay_in_their_folder() {
     want.sort();
     assert_eq!(words, want, "all of them, and none over another");
 }
+
+/// Right after the start, originals are looked for, and a folder may be added
+/// at the same moment. Each needs what the other holds, so neither may wait
+/// for the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_folder_can_be_added_right_after_the_start() {
+    let w = world();
+    let a = pc(&w.fake, &w.key);
+    until("ready", || a.e.is_ready()).await;
+    let root = w.files.path().join("Folder");
+    std::fs::create_dir_all(&root).unwrap();
+    let path = crate::os::real(&root).unwrap();
+    let (tx, done) = std::sync::mpsc::channel();
+    let (one, two) = (a.e.clone(), a.e.clone());
+    let other = tx.clone();
+    // Not waited for if it hangs, or the test would hang as well.
+    std::thread::spawn(move || {
+        (0..3000).for_each(|_| one.find_origins());
+        let _ = tx.send(());
+    });
+    std::thread::spawn(move || {
+        for _ in 0..300 {
+            two.add_backup(&root, None).unwrap();
+            two.stop_backup(&path);
+        }
+        let _ = other.send(());
+    });
+    for _ in 0..2 {
+        let done = tokio::task::block_in_place(|| done.recv_timeout(Duration::from_secs(25)));
+        if done.is_err() {
+            // Nothing would ever end here, not even this test.
+            eprintln!("they wait for each other");
+            std::process::exit(101);
+        }
+    }
+}
