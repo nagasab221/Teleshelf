@@ -45,6 +45,8 @@ It takes about ten minutes. Each entry is checked at once.
 - **Looks:** under *Appearance* in the settings: two layouts, *Chat* (like Telegram) or *Cloud* (a column of folders, and files as cards), six themes, accent colours, and a background of your own.
 - **Two bars** at the bottom left show the file that's moving and everything together, with the speed and the time left. You can quit at any time: an upload goes on where it was.
 - **Files for other programs** are fetched whole first, with a progress bar, and then opened. Music and videos can start at once with *Play now*.
+- **Originals:** a file that's still where you added it from opens from there, without a download.
+- **Updates:** when a new version is out, a card on the left says so. *Update* fetches it and starts Teleshelf again; uploads go on where they were. The settings have a switch for it.
 - **Your picture** at the top of the menu and the settings: click it to choose one. It's kept on the shelf, encrypted, so your other devices show it too. JPEG, PNG or WebP, up to 20 MB, at least 160 × 160 pixels.
 - **Photos and videos** have favourites and albums, and the calendar at the top goes to a month. While choosing, the box beside a month takes all of it.
 - **Videos play in the window.** For large ones a 720p version is made and kept next to the original, encrypted too. It plays first when the original isn't on this computer; *Original* switches over.
