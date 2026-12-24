@@ -8,7 +8,7 @@ use super::files::bar;
 use super::theme::*;
 use super::widgets::*;
 use super::{App, Msg, nice, show};
-use crate::engine::{Checked, Engine, SpareState, Step};
+use crate::engine::{Checked, Engine, Pace, SpareState, Step};
 use crate::home::{Back, Theme};
 use crate::model::Id;
 use crate::tg::Channel;
@@ -203,10 +203,6 @@ impl Pane<'_> {
         self.y += ROW;
         text(self.ui.painter(), pos2(b.left() + 16.0, b.center().y), Align2::LEFT_CENTER, name, 13.5, W::M, self.t.ink, self.w - 32.0);
         b
-    }
-    fn button(&mut self, r: Rect, label: &str, kind: Kind) -> bool {
-        let w = wide(self.ui, label);
-        button_at(self.ui, &self.t, Rect::from_min_size(pos2(r.right() - 16.0 - w, r.center().y - 15.0), vec2(w, 30.0)), label, kind, true).clicked()
     }
     /// A line for each, one of them chosen.
     fn choose<T: PartialEq + Copy>(&mut self, all: &[(T, &str)], now: &mut T) -> bool {
@@ -856,7 +852,12 @@ impl Prefs {
             for b in e.backups() {
                 let mut about = match &b.problem {
                     Some(p) => p.clone(),
-                    None if !b.looked => "Not looked at yet".into(),
+                    None if !b.looked && b.last == 0 => "Not looked at yet".into(),
+                    None if b.pace != Pace::Always && b.last > 0 => {
+                        let d = show::day(b.last, crate::model::now());
+                        let d = if d == "Today" || d == "Yesterday" { d.to_lowercase() } else { d };
+                        format!("{}, last synced {d} at {}", show::count(b.files as usize, "file", "files"), show::local(b.last).clock())
+                    }
                     None => show::count(b.files as usize, "file", "files"),
                 };
                 if b.bad > 0 {
@@ -865,10 +866,37 @@ impl Prefs {
                 let r = Rect::from_min_size(pos2(p.x, p.y), vec2(p.w, 48.0));
                 p.y += 48.0;
                 p.sign(r, Ic::Folder, COLOURS[0]);
-                let w = p.w - WORDS - 100.0;
+                let w = p.w - WORDS - 184.0;
                 text(p.ui.painter(), pos2(r.left() + WORDS, r.center().y - 9.0), Align2::LEFT_CENTER, &nice(&b.path), 13.5, W::M, t.ink, w);
                 text(p.ui.painter(), pos2(r.left() + WORDS, r.center().y + 9.0), Align2::LEFT_CENTER, &about, 12.5, W::N, if b.problem.is_some() { t.warn } else { t.sub }, w);
-                if p.button(r, "Stop", Kind::Soft) {
+                // How often, with what else can be done.
+                let m = Rect::from_min_size(pos2(r.right() - 16.0 - 116.0, r.center().y - 15.0), vec2(116.0, 30.0));
+                let q = button_at(p.ui, &t, m, "", Kind::Soft, true);
+                named(&q, &format!("How often: {}", b.pace.name()));
+                text(p.ui.painter(), pos2(m.left() + 12.0, m.center().y), Align2::LEFT_CENTER, b.pace.name(), 13.0, W::M, t.ink, 84.0);
+                icon(p.ui.painter(), Ic::Chevron, pos2(m.right() - 15.0, m.center().y), 12.0, t.sub);
+                let (mut pace, mut stop) = (None, false);
+                egui::Popup::menu(&q).show(|ui| {
+                    for (v, name) in Pace::ALL {
+                        if choice(ui, &t, name, v == b.pace, None, MENU) {
+                            pace = Some(v);
+                            ui.close();
+                        }
+                    }
+                    gap(ui, &t);
+                    stop = item(ui, &t, Ic::Close, "Stop syncing");
+                });
+                if let Some(v) = pace.filter(|v| *v != b.pace) {
+                    e.set_pace(&b.path, v);
+                }
+                let s = Rect::from_min_size(pos2(m.left() - 38.0, m.top()), vec2(32.0, 30.0));
+                if icon_button(p.ui, &t, s, Ic::Sync, "Sync now", t.sub).clicked() {
+                    e.sync_now(&b.path);
+                    if !e.is_ready() {
+                        app.say("It starts as soon as the shelf is connected.");
+                    }
+                }
+                if stop {
                     e.stop_backup(&b.path);
                     app.say(format!("{} isn't synced any more. What's on the shelf stays there.", b.path.file_name().unwrap_or_default().to_string_lossy()));
                 }
@@ -882,7 +910,7 @@ impl Prefs {
                 });
             }
         });
-        p.note("What's new or changed in these folders goes up by itself. Files you delete on this PC stay on the shelf. Everything else you add is copied once.");
+        p.note("What's new or changed in these folders goes up by itself, as often as you choose. If the PC is off at that time, it's done at the next start. Files you delete on this PC stay on the shelf. Everything else you add is copied once.");
         p.card(|p| {
             if p.switch(None, "Right-click menu in Dolphin", &mut app.set.menu) {
                 app.home.set_menu(app.set.menu);

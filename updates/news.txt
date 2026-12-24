@@ -1,3 +1,6 @@
+0.4.1
+- Choose for each synced folder how often it goes up: right away, every hour or once a day. It's in the settings under Synced folders, with a button to sync now.
+
 0.4.0
 - Copy and paste: right-click a picture and copy it into a chat or document. Copied files can be pasted in Dolphin, and files or screenshots from elsewhere can be pasted here with Ctrl+V.
 - Long videos and recordings go on where you stopped.

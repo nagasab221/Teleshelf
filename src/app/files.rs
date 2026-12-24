@@ -12,7 +12,7 @@ use super::theme::*;
 use super::viewer::Viewer;
 use super::widgets::*;
 use super::{App, show};
-use crate::engine::{Engine, Going2, Marks, Peek, Transfer, Way};
+use crate::engine::{Engine, Going2, Marks, Pace, Peek, Transfer, Way};
 use crate::home::{Look, SortBy as Col, View};
 use crate::media::{self, Kind as Sort};
 use crate::model::{Facts, Id, Item, now};
@@ -222,6 +222,8 @@ pub enum Act {
     Copy(Vec<Id>),
     /// Files onto the clipboard.
     Clip(Vec<Id>),
+    /// Goes through a synced folder now.
+    SyncNow(std::path::PathBuf),
     /// A picture onto the clipboard, as a picture and as a file.
     ClipPicture(Id),
     ClipName(Id),
@@ -788,6 +790,12 @@ impl Files {
                 e.stop_backup(&p);
                 self.moving_at = None;
                 app.say(format!("{} isn't synced any more. What's on the shelf stays there.", p.file_name().unwrap_or_default().to_string_lossy()));
+            }
+            Act::SyncNow(p) => {
+                e.sync_now(&p);
+                if !e.is_ready() {
+                    app.say("It starts as soon as the shelf is connected.");
+                }
             }
             Act::Clip(ids) => app.copy_files(ids),
             Act::ClipPicture(id) => app.bring(id, super::coming::Then::Copy),
@@ -2264,7 +2272,10 @@ impl Files {
                         }
                     }
                     Some((p, false)) => {
-                        if item(ui, t, Ic::Sync, "Stop syncing") {
+                        if item(ui, t, Ic::Sync, "Sync now") {
+                            a = Some(Act::SyncNow(p.clone()));
+                        }
+                        if item(ui, t, Ic::Close, "Stop syncing") {
                             a = Some(Act::Unsync(p));
                         }
                     }
@@ -3090,9 +3101,14 @@ impl Files {
     /// Whether what changes in this folder here goes up, in plain words.
     fn sync_told(&mut self, e: &Engine, ui: &mut Ui, t: &Th, r: Rect, y: f32, folder: Id) -> f32 {
         let s = self.sync_of(e, folder);
+        let often = |p: &std::path::Path| match e.pace_of(p) {
+            Pace::Always => "by themselves",
+            Pace::Hourly => "every hour",
+            Pace::Daily => "once a day",
+        };
         let (head, words) = match &s {
-            Some((p, false)) => ("Synced".to_string(), format!("New and changed files in {} go up by themselves.", super::nice(p))),
-            Some((p, true)) => ("Synced".to_string(), format!("As part of {}: new and changed files go up by themselves.", super::nice(p))),
+            Some((p, false)) => ("Synced".to_string(), format!("New and changed files in {} go up {}.", super::nice(p), often(p))),
+            Some((p, true)) => ("Synced".to_string(), format!("As part of {}: new and changed files go up {}.", super::nice(p), often(p))),
             None => ("Not synced".to_string(), "What's in here was copied once. Later changes on this PC don't go up.".into()),
         };
         let w = r.width() - 24.0;
@@ -3298,7 +3314,10 @@ fn folder_items(ui: &mut Ui, t: &Th, i: &Item, mounted: bool, synced: Option<(st
             }
         }
         Some((p, false)) => {
-            if item(ui, t, Ic::Sync, "Stop syncing") {
+            if item(ui, t, Ic::Sync, "Sync now") {
+                a = Some(Act::SyncNow(p.clone()));
+            }
+            if item(ui, t, Ic::Close, "Stop syncing") {
                 a = Some(Act::Unsync(p));
             }
         }

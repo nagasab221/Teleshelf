@@ -241,7 +241,7 @@ pub fn daily(f: &mut Flow) {
     }
     f.point(Ic::Eye, COLOURS[4], "Opening and choosing", "A click opens. To choose something instead, point at it and click the small **box**. Then every click chooses, until you press **Esc**. Under Photos and Videos, the box beside a month takes all of it. **Ctrl** and **Shift** work too.");
     f.point(Ic::Copy, COLOURS[7], "Copied once", "Whatever you drop here, or send with **Copy to Teleshelf once** in Dolphin, goes up as it is now. If you change it on your computer later, that stays there.");
-    f.point(Ic::Sync, COLOURS[2], "Kept synced", "With **Keep synced with Teleshelf** in Dolphin, or **Sync from this PC** in a folder's menu, what's new or changed in the folder goes up by itself. It has a green sign. Deleting on one side doesn't delete on the other.");
+    f.point(Ic::Sync, COLOURS[2], "Kept synced", "With **Keep synced with Teleshelf** in Dolphin, or **Sync from this PC** in a folder's menu, what's new or changed in the folder goes up by itself: right away, or every hour or once a day, as you choose under **Synced folders** in the settings. It has a green sign. Deleting on one side doesn't delete on the other.");
     f.point(Ic::Music, COLOURS[6], "Music", "A click plays a track, and those after it. The bar at the bottom has the speed, too, for lessons and recordings. **Space** pauses.");
     f.point(Ic::Sort, COLOURS[5], "Sorting", "The button at the top sorts by name, date or size. Each folder remembers it.");
     f.point(Ic::Get, COLOURS[0], "Opens right away, or not", "A small **screen** beside a file means that it's on this computer, as the original or a copy, and opens right away. A **cloud with an arrow** means that it's only in the channel and is downloaded first.");

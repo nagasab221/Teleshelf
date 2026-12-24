@@ -20,7 +20,7 @@ pub use own::Album;
 pub use spare::SpareState;
 pub use work::Work;
 
-pub use backup::Backup;
+pub use backup::{Backup, Pace};
 use crate::cache::Cache;
 use crate::crypto::{Key, RecoveryKey};
 use crate::index::Index;

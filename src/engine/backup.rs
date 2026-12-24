@@ -7,10 +7,35 @@ use rusqlite::{Connection, params};
 use std::ffi::OsStr;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
-/// How often the folders are gone through, at most.
+/// How often the folders are gone through, at most, and asked whether it's
+/// their time.
 const EVERY: Duration = Duration::from_secs(60);
 /// A file written to just now is probably not finished.
 const SETTLED: i64 = 5_000;
+
+/// Looks in a row for files that are still being written, where it'll be a
+/// while until the next time.
+const TRIES: u8 = 10;
+
+/// How often what changed in a folder goes up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pace {
+    #[default]
+    Always,
+    Hourly,
+    Daily,
+}
+
+impl Pace {
+    pub const ALL: [(Pace, &str); 3] = [(Pace::Always, "Right away"), (Pace::Hourly, "Every hour"), (Pace::Daily, "Once a day")];
+    pub fn name(self) -> &'static str {
+        Self::ALL[self as usize].1
+    }
+    /// How long it is from one time to the next, in milliseconds.
+    fn long(self) -> i64 {
+        [0, 3_600_000, 86_400_000][self as usize]
+    }
+}
 
 /// How a folder is doing.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -24,6 +49,20 @@ pub struct Backup {
     pub problem: Option<String>,
     /// Gone through at least once since the start.
     pub looked: bool,
+    pub pace: Pace,
+    /// When it was last gone through, unless that's all the time.
+    pub last: i64,
+    /// Someone wants it now.
+    asked: bool,
+    /// Files were still being written so many times.
+    tries: u8,
+}
+
+impl Backup {
+    fn is_due(&self, now: i64) -> bool {
+        // A clock that was set back doesn't stop it.
+        self.asked || self.tries > 0 || self.last > now || now - self.last >= self.pace.long()
+    }
 }
 
 pub(super) struct Backups {
@@ -56,11 +95,12 @@ impl Backups {
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
              CREATE TABLE IF NOT EXISTS roots(path BLOB PRIMARY KEY, folder BLOB NOT NULL);
              CREATE TABLE IF NOT EXISTS files(root BLOB, rel BLOB, size INTEGER, mtime INTEGER, nanos INTEGER, id BLOB, PRIMARY KEY(root, rel)) WITHOUT ROWID;
-             CREATE INDEX IF NOT EXISTS by_id ON files(id);",
+             CREATE INDEX IF NOT EXISTS by_id ON files(id);
+             CREATE TABLE IF NOT EXISTS paces(path BLOB PRIMARY KEY, pace INTEGER NOT NULL, last INTEGER NOT NULL);",
         )?;
         let all = db
-            .prepare("SELECT path, folder, (SELECT count(*) FROM files WHERE root=path) FROM roots ORDER BY rowid")?
-            .query_map([], |r| Ok(Backup { path: PathBuf::from(std::ffi::OsString::from_vec(r.get(0)?)), folder: Id(r.get(1)?), files: r.get::<_, i64>(2)? as u64, ..Default::default() }))?
+            .prepare("SELECT r.path, r.folder, (SELECT count(*) FROM files WHERE root=r.path), coalesce(p.pace, 0), coalesce(p.last, 0) FROM roots r LEFT JOIN paces p ON p.path=r.path ORDER BY r.rowid")?
+            .query_map([], |r| Ok(Backup { path: PathBuf::from(std::ffi::OsString::from_vec(r.get(0)?)), folder: Id(r.get(1)?), files: r.get::<_, i64>(2)? as u64, pace: Pace::ALL.get(r.get::<_, i64>(3)? as usize).map_or(Pace::Always, |p| p.0), last: r.get(4)?, ..Default::default() }))?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Backups { db: Mutex::new(db), all: Mutex::new(all), go: Notify::new(), turn: Default::default() })
     }
@@ -86,6 +126,10 @@ impl Backups {
     /// The file changed while it went up, and was taken as it is now.
     pub fn restamp(&self, id: Id, s: Stamp) {
         let _ = self.db.lock().execute("UPDATE files SET size=?, mtime=?, nanos=? WHERE id=?", params![s.size as i64, s.mtime, s.nanos, id.0]);
+    }
+
+    fn keep_pace(&self, path: &Path, pace: Pace, last: i64) {
+        let _ = self.db.lock().execute("INSERT OR REPLACE INTO paces VALUES(?,?,?)", params![path.as_os_str().as_bytes(), pace as i64, last]);
     }
 
     fn set(&self, path: &Path, f: impl FnOnce(&mut Backup)) {
@@ -167,12 +211,39 @@ impl Engine {
         Ok(())
     }
 
+    /// How often a synced folder is gone through from now on.
+    pub fn set_pace(&self, path: &Path, pace: Pace) {
+        let mut last = 0;
+        self.backups.set(path, |b| {
+            b.pace = pace;
+            last = b.last;
+        });
+        self.backups.keep_pace(path, pace, last);
+        self.backups.go.notify_one();
+        self.tell();
+    }
+
+    #[cfg(test)]
+    pub(super) fn day_passed(&self, path: &Path) {
+        self.backups.set(path, |b| b.last -= Pace::Daily.long() + 1);
+    }
+
+    pub fn pace_of(&self, path: &Path) -> Pace {
+        self.backups.all.lock().iter().find(|b| b.path == path).map_or(Pace::Always, |b| b.pace)
+    }
+
+    /// Goes through a synced folder now, whenever its time would be.
+    pub fn sync_now(&self, path: &Path) {
+        self.backups.set(path, |b| b.asked = true);
+        self.backups.go.notify_one();
+    }
+
     /// What's on the shelf stays there.
     pub fn stop_backup(&self, path: &Path) {
         self.backups.all.lock().retain(|b| b.path != path);
         let db = self.backups.db.lock();
         let p = path.as_os_str().as_bytes();
-        let _ = db.execute("DELETE FROM roots WHERE path=?", [p]).and_then(|_| db.execute("DELETE FROM files WHERE root=?", [p]));
+        let _ = db.execute("DELETE FROM roots WHERE path=?", [p]).and_then(|_| db.execute("DELETE FROM files WHERE root=?", [p])).and_then(|_| db.execute("DELETE FROM paces WHERE path=?", [p]));
         drop(db);
         self.tell();
     }
@@ -201,10 +272,18 @@ impl Engine {
         let _turn = self.backups.turn.lock();
         let mut soon = false;
         for b in self.backups() {
+            let at = now();
+            if !b.is_due(at) {
+                continue;
+            }
+            self.backups.set(&b.path, |x| x.asked = false);
             let first = !b.looked && b.files == 0;
             let r = self.look_at(&b);
+            // A folder with its own times isn't gone through over and over
+            // because of a file that's always being written.
+            let again = matches!(&r, Ok(r) if r.unsettled) && (b.pace == Pace::Always || b.tries < TRIES);
             if let Ok(r) = &r {
-                soon |= r.unsettled;
+                soon |= again;
                 if r.new + r.changed > 0 {
                     self.go_up.notify_waiters();
                     self.go_up.notify_one();
@@ -218,12 +297,30 @@ impl Engine {
                         (n, 0) => format!("{name} is synced from now on. {} to go up.", files(n)),
                         (n, t) => format!("{name} is synced from now on. {} to go up, {t} on the shelf already.", files(n)),
                     });
+                } else if b.asked {
+                    self.say(match r.new + r.changed {
+                        0 if again => format!("Files in {name} are still being written. They go up in a moment."),
+                        0 => format!("Everything in {name} is up to date."),
+                        n => format!("{name}: {} to go up.", files(n)),
+                    });
                 }
             }
+            let mut keep = None;
             self.backups.set(&b.path, |x| match r {
-                Ok(r) => (x.files, x.bad, x.problem, x.looked) = (r.files, r.bad, None, true),
-                Err(s) => (x.problem, x.looked) = (Some(s), true),
+                Ok(r) => {
+                    (x.files, x.bad, x.problem, x.looked) = (r.files, r.bad, None, true);
+                    x.tries = if again && x.pace != Pace::Always { x.tries + 1 } else { 0 };
+                    if !again {
+                        x.last = at;
+                        keep = Some(x.pace).filter(|p| *p != Pace::Always);
+                    }
+                }
+                // It isn't there: as soon as it is again.
+                Err(s) => (x.problem, x.looked, x.tries) = (Some(s), true, 0),
             });
+            if let Some(p) = keep {
+                self.backups.keep_pace(&b.path, p, at);
+            }
         }
         self.tell();
         soon

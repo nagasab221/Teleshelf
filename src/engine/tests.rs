@@ -1043,3 +1043,72 @@ async fn where_someone_stopped_and_what_was_pasted_stay() {
     a.e.stopped_at(id, 890.0, 900.0);
     assert_eq!(spot(), None);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn synced_folders_have_their_own_times() {
+    let w = world();
+    let root = w.files.path().join("Saves");
+    let put = |name: &str, data: &[u8], ago: u64| {
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(name), data).unwrap();
+        std::fs::File::options().write(true).open(root.join(name)).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(ago)).unwrap();
+    };
+    put("one.sav", b"one", 500);
+    let a = pc(&w.fake, &w.key);
+    until("ready", || a.e.is_ready()).await;
+    a.e.add_backup(&root, None).unwrap();
+    let path = a.e.backups()[0].path.clone();
+    let look = async |pc: &Pc| {
+        let e = pc.e.clone();
+        tokio::task::spawn_blocking(move || e.look_at_backups()).await.unwrap()
+    };
+    look(&a).await;
+    a.all_up().await;
+    a.e.set_pace(&path, Pace::Daily);
+    look(&a).await;
+
+    // Not its time yet, also not after a restart.
+    put("one.sav", b"one, further on", 400);
+    look(&a).await;
+    let a = a.restart(&w.fake, &w.key).await;
+    until("ready again", || a.e.is_ready()).await;
+    assert_eq!((a.e.backups()[0].pace, a.e.backups()[0].files), (Pace::Daily, 1));
+    look(&a).await;
+    assert_eq!(a.text("Saves/one.sav").await, b"one");
+
+    // Asked for.
+    a.e.sync_now(&path);
+    look(&a).await;
+    a.all_up().await;
+    assert_eq!(a.text("Saves/one.sav").await, b"one, further on");
+    put("one.sav", b"one, at the end", 300);
+    look(&a).await;
+    assert_eq!(a.text("Saves/one.sav").await, b"one, further on");
+
+    // A day later, as if it had been off all the time.
+    let at = a.e.backups()[0].last;
+    a.e.day_passed(&path);
+    assert!(a.e.backups()[0].last < at);
+    look(&a).await;
+    a.all_up().await;
+    assert_eq!(a.text("Saves/one.sav").await, b"one, at the end");
+
+    // A file that's always being written doesn't keep it busy forever.
+    a.e.day_passed(&path);
+    let mut n = 0;
+    loop {
+        put("log.txt", b"more", 0);
+        if !look(&a).await {
+            break;
+        }
+        n += 1;
+        assert!(n < 40);
+    }
+    assert!(a.e.backups()[0].last >= at);
+
+    a.e.set_pace(&path, Pace::Always);
+    put("one.sav", b"again", 200);
+    look(&a).await;
+    a.all_up().await;
+    assert_eq!(a.text("Saves/one.sav").await, b"again");
+}
