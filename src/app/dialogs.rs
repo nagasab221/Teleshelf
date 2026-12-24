@@ -1,0 +1,301 @@
+//! Small questions in the middle of the window.
+
+use super::files::{Act, Files};
+use super::theme::*;
+use super::widgets::*;
+use super::{App, show};
+use crate::engine::Engine;
+use crate::model::{Id, Item};
+use eframe::egui::{self, Align2, Color32, Id as EId, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use std::sync::Arc;
+
+pub enum Dialog {
+    NewFolder { parent: Id, name: String, fresh: bool },
+    Rename { id: Id, name: String, fresh: bool },
+    Look { id: Id, name: String, look: (u8, u8) },
+    Purge { ids: Vec<Id> },
+    MoveTo { ids: Vec<Id>, search: String, at: usize },
+    /// The recovery key, to look at again.
+    Key { text: String },
+    Leave,
+    Guide { page: usize },
+}
+
+impl Dialog {
+    pub fn new_folder(parent: Id) -> Dialog {
+        Dialog::NewFolder { parent, name: String::new(), fresh: true }
+    }
+    pub fn rename(id: Id, name: String) -> Dialog {
+        Dialog::Rename { id, name, fresh: true }
+    }
+    pub fn look(i: &Item) -> Dialog {
+        let (c, p) = show::folder(i);
+        let find = (COLOURS.iter().position(|x| *x == c).unwrap_or(0) as u8, FOLDER_ICONS.iter().position(|x| *x == p).unwrap_or(0) as u8);
+        Dialog::Look { id: i.id, name: i.name.clone(), look: find }
+    }
+    pub fn purge(ids: Vec<Id>) -> Dialog {
+        Dialog::Purge { ids }
+    }
+    pub fn move_to(ids: Vec<Id>) -> Dialog {
+        Dialog::MoveTo { ids, search: String::new(), at: 0 }
+    }
+
+    /// Whether it stays open.
+    pub fn draw(&mut self, app: &mut App, e: &Arc<Engine>, ui: &mut Ui, full: Rect, f: &mut Files) -> bool {
+        let t = app.t;
+        let size = match self {
+            Dialog::NewFolder { .. } | Dialog::Rename { .. } => vec2(380.0, 158.0),
+            Dialog::Look { .. } => vec2(388.0, 284.0),
+            Dialog::Purge { .. } => vec2(400.0, 160.0),
+            Dialog::MoveTo { .. } => vec2(420.0, (full.height() - 80.0).min(460.0)),
+            Dialog::Key { .. } => vec2(480.0, 214.0),
+            Dialog::Leave => vec2(430.0, 196.0),
+            Dialog::Guide { .. } => vec2((full.width() - 60.0).min(640.0), (full.height() - 60.0).min(640.0)),
+        };
+        let mut stay = true;
+        egui::Area::new(EId::unique("dialog")).order(egui::Order::Foreground).fixed_pos(full.min).show(ui.ctx(), |ui| {
+            let behind = ui.interact(full, EId::unique("dialog behind"), Sense::click());
+            ui.painter().rect_filled(full, 0.0, Color32::from_black_alpha(if t.dark { 70 } else { 60 }));
+            let r = Rect::from_center_size(full.center(), size);
+            ui.interact(r, EId::unique("dialog itself"), Sense::click());
+            ui.painter().rect(r, 14.0, if t.dark { t.side } else { t.bg }, Stroke::new(1.0, t.line), StrokeKind::Inside);
+            let esc = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+            let enter = ui.input(|i| i.key_pressed(Key::Enter));
+            if behind.clicked() || esc {
+                stay = false;
+                return;
+            }
+            stay = self.inside(app, e, ui, r, f, enter);
+        });
+        stay
+    }
+
+    fn inside(&mut self, app: &mut App, e: &Arc<Engine>, ui: &mut Ui, r: Rect, f: &mut Files, enter: bool) -> bool {
+        let t = app.t;
+        let c = r.shrink(20.0);
+        let title = |ui: &Ui, s: &str| text(ui.painter(), c.min + vec2(0.0, 9.0), Align2::LEFT_CENTER, s, 16.0, W::B, t.ink, c.width());
+        // The buttons, from the right.
+        let buttons = |ui: &mut Ui, go: &str, kind: Kind, on: bool| -> (bool, bool) {
+            let w = wide(ui, go).max(90.0);
+            let a = Rect::from_min_size(pos2(c.right() - w, c.bottom() - 34.0), vec2(w, 34.0));
+            let x = wide(ui, "Cancel");
+            let b = Rect::from_min_size(pos2(a.left() - 8.0 - x, a.top()), vec2(x, 34.0));
+            let stop = button_at(ui, &t, b, "Cancel", Kind::Link, true).clicked();
+            (button_at(ui, &t, a, go, kind, on).clicked(), stop)
+        };
+        let making = matches!(self, Dialog::NewFolder { .. });
+        match self {
+            Dialog::NewFolder { name, fresh, .. } | Dialog::Rename { name, fresh, .. } => {
+                let new = *fresh;
+                let id = EId::unique("dialog name");
+                title(ui, if making { "New folder" } else { "Rename" });
+                let b = Rect::from_min_size(c.min + vec2(0.0, 30.0), vec2(c.width(), 36.0));
+                field(ui, &t, b, id, name, Field { hint: "Name", ..Default::default() });
+                if new {
+                    *fresh = false;
+                    ui.ctx().memory_mut(|m| m.request_focus(id));
+                    // All but the ending, which mostly stays.
+                    let stem = if making { 0 } else { name.rfind('.').filter(|n| *n > 0).map_or(name.chars().count(), |n| name[..n].chars().count()) };
+                    let mut s = egui::text_edit::TextEditState::default();
+                    s.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(stem))));
+                    s.store(ui.ctx(), id);
+                }
+                let good = !name.trim().is_empty();
+                let (go, stop) = buttons(ui, if making { "Make" } else { "Rename" }, Kind::Main, good);
+                if (go || enter) && good {
+                    match self {
+                        Dialog::NewFolder { parent, name, .. } => {
+                            if e.new_folder(*parent, name).is_none() {
+                                app.say("That name can't be used.");
+                                return true;
+                            }
+                        }
+                        Dialog::Rename { id, name, .. } => {
+                            if !e.rename(*id, name) {
+                                app.say("That name can't be used.");
+                                return true;
+                            }
+                        }
+                        _ => {}
+                    }
+                    return false;
+                }
+                !stop
+            }
+            Dialog::Look { id, name, look } => {
+                title(ui, name);
+                badge(ui.painter(), pos2(c.right() - 22.0, c.top() + 14.0), 44.0, COLOURS[look.0 as usize], FOLDER_ICONS[look.1 as usize]);
+                for (n, col) in COLOURS.iter().enumerate() {
+                    let b = Rect::from_center_size(pos2(c.left() + 14.0 + n as f32 * 38.0, c.top() + 66.0), vec2(30.0, 30.0));
+                    let q = ui.interact(b, EId::unique(("colour", n)), Sense::click());
+                    ui.painter().circle_filled(b.center(), 12.0, *col);
+                    if look.0 as usize == n {
+                        ui.painter().circle_stroke(b.center(), 15.5, Stroke::new(2.0, t.accent));
+                    }
+                    if q.clicked() {
+                        look.0 = n as u8;
+                    }
+                }
+                for (n, i) in FOLDER_ICONS.iter().enumerate() {
+                    let b = Rect::from_min_size(pos2(c.left() + (n % 8) as f32 * 43.5, c.top() + 100.0 + (n / 8) as f32 * 46.0), vec2(40.0, 40.0));
+                    let q = ui.interact(b, EId::unique(("picture", n)), Sense::click());
+                    let on = look.1 as usize == n;
+                    ui.painter().rect_filled(b, 9.0, if on { t.mark } else if q.hovered() { t.soft } else { t.soft.gamma_multiply(0.55) });
+                    icon(ui.painter(), *i, b.center(), 20.0, if on { t.link } else { t.ink });
+                    if q.clicked() {
+                        look.1 = n as u8;
+                    }
+                }
+                let (go, stop) = buttons(ui, "Done", Kind::Main, true);
+                if go || enter {
+                    e.set_look(*id, Some(*look));
+                    return false;
+                }
+                !stop
+            }
+            Dialog::Purge { ids } => {
+                let n = ids.len();
+                title(ui, &if n == 1 { "Delete this for good?".to_string() } else { format!("Delete {n} for good?") });
+                para(ui.painter(), c.min + vec2(0.0, 30.0), "It's deleted from the channel too and can't be brought back.", 13.5, W::N, t.sub, c.width());
+                let (go, stop) = buttons(ui, "Delete for good", Kind::Danger, true);
+                if go {
+                    let (e2, ids) = (e.clone(), std::mem::take(ids));
+                    app.rt.spawn_blocking(move || e2.purge(&ids));
+                    return false;
+                }
+                !stop
+            }
+            Dialog::MoveTo { ids, search, at } => {
+                title(ui, &if ids.len() == 1 { "Move to".to_string() } else { format!("Move {} files to", ids.len()) });
+                let id = EId::unique("move search");
+                let b = Rect::from_min_size(c.min + vec2(0.0, 28.0), vec2(c.width(), 34.0));
+                field(ui, &t, b, id, search, Field { hint: "Find a folder", ..Default::default() });
+                if ui.ctx().memory(|m| m.focused().is_none()) {
+                    ui.ctx().memory_mut(|m| m.request_focus(id));
+                }
+                let w = search.trim().to_lowercase();
+                let folders: Vec<(Id, String, usize, (Color32, Ic))> = e.look(|ix| {
+                    let mut out = vec![];
+                    if "quick drop".contains(&w) {
+                        out.push((Id::ROOT, "Quick drop".to_string(), 0, (COLOURS[0], Ic::Drop)));
+                    }
+                    let mut stack: Vec<(Id, usize)> = vec![(Id::ROOT, 0)];
+                    while let Some((at, deep)) = stack.pop() {
+                        if at != Id::ROOT
+                            && let Some(i) = ix.get(at)
+                        {
+                            // Not into itself, nor below.
+                            if ids.contains(&at) || i.name.starts_with(".Trash-") {
+                                continue;
+                            }
+                            if i.name.to_lowercase().contains(&w) {
+                                out.push((at, i.name.clone(), if w.is_empty() { deep - 1 } else { 0 }, show::folder(i)));
+                            }
+                        }
+                        let kids: Vec<Id> = ix.children(at).filter(|i| i.is_dir()).map(|i| i.id).collect();
+                        stack.extend(kids.into_iter().rev().map(|k| (k, deep + 1)));
+                    }
+                    out
+                });
+                let last = folders.len().saturating_sub(1);
+                let step = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown) as i32 - i.consume_key(Modifiers::NONE, Key::ArrowUp) as i32);
+                *at = (*at as i32 + step).clamp(0, last as i32) as usize;
+                let area = Rect::from_min_max(pos2(r.left() + 10.0, b.bottom() + 8.0), pos2(r.right() - 10.0, c.bottom() - 44.0));
+                let mut to = None;
+                let mut u = ui.new_child(egui::UiBuilder::new().max_rect(area));
+                u.set_clip_rect(area);
+                egui::ScrollArea::vertical().id_salt("move").auto_shrink(false).show_rows(&mut u, 32.0, folders.len(), |ui, range| {
+                    for n in range {
+                        let (id, name, deep, look) = &folders[n];
+                        let (b, q) = ui.allocate_exact_size(vec2(area.width(), 32.0), Sense::click());
+                        if n == *at || q.hovered() {
+                            ui.painter().rect_filled(b, 8.0, if n == *at { t.mark } else { t.soft.gamma_multiply(0.5) });
+                        }
+                        let x = b.left() + 20.0 + *deep as f32 * 18.0;
+                        badge(ui.painter(), pos2(x, b.center().y), 21.0, look.0, look.1);
+                        text(ui.painter(), pos2(x + 18.0, b.center().y), Align2::LEFT_CENTER, name, 13.0, W::M, t.ink, b.right() - x - 26.0);
+                        if q.clicked() {
+                            *at = n;
+                        }
+                        if q.double_clicked() {
+                            to = Some(*id);
+                        }
+                    }
+                });
+                if folders.is_empty() {
+                    text(ui.painter(), area.center(), Align2::CENTER_CENTER, "No folder like that", 13.0, W::N, t.sub, 300.0);
+                }
+                let (go, stop) = buttons(ui, "Move here", Kind::Main, !folders.is_empty());
+                if go || enter {
+                    to = folders.get(*at).map(|x| x.0);
+                }
+                if let Some(to) = to {
+                    f.push(Act::MoveTo(std::mem::take(ids), to));
+                    return false;
+                }
+                !stop
+            }
+            Dialog::Key { text: key } => {
+                title(ui, "Recovery key");
+                para(ui.painter(), c.min + vec2(0.0, 26.0), "Whoever has this key and a bot in the channel can open all your files. Without it, nobody can, not even you.", 13.0, W::N, t.sub, c.width());
+                let b = Rect::from_min_size(c.min + vec2(0.0, 74.0), vec2(c.width(), 48.0));
+                ui.painter().rect_filled(b, 10.0, t.field);
+                text(ui.painter(), b.center(), Align2::CENTER_CENTER, key, 15.5, W::M, t.ink, b.width() - 16.0);
+                let k = Rect::from_min_size(pos2(c.right() - 90.0, c.bottom() - 34.0), vec2(90.0, 34.0));
+                let done = button_at(ui, &t, k, "Done", Kind::Main, true).clicked();
+                let w = wide(ui, "Copy");
+                if button_at(ui, &t, Rect::from_min_size(pos2(k.left() - 8.0 - w, k.top()), vec2(w, 34.0)), "Copy", Kind::Link, true).clicked() {
+                    ui.ctx().copy_text(key.clone());
+                    app.say("Copied. Keep it somewhere safe.");
+                }
+                !(done || enter)
+            }
+            Dialog::Guide { page } => {
+                let mut x = c.left() - 6.0;
+                for (n, (name, _)) in super::guide::PAGES.iter().enumerate() {
+                    let b = Rect::from_min_size(pos2(x, r.top() + 12.0), vec2(wide(ui, name) - 4.0, 32.0));
+                    let q = ui.interact(b, EId::unique(("guide", n)), Sense::click());
+                    named(&q, name);
+                    let on = *page == n;
+                    if on || q.hovered() {
+                        ui.painter().rect_filled(b, 9.0, if on { mix(t.side, t.accent, 0.16) } else { t.soft });
+                    }
+                    text(ui.painter(), b.center(), Align2::CENTER_CENTER, name, 13.0, W::M, if on { t.link } else { t.sub }, b.width());
+                    if q.clicked() {
+                        *page = n;
+                    }
+                    x = b.right() + 2.0;
+                }
+                let shut = icon_button(ui, &t, Rect::from_min_size(pos2(r.right() - 46.0, r.top() + 11.0), vec2(34.0, 34.0)), Ic::Close, "Close", t.sub).clicked();
+                ui.painter().hline(r.x_range().shrink(1.0), r.top() + 54.0, Stroke::new(1.0, t.line));
+                let area = Rect::from_min_max(pos2(r.left() + 1.0, r.top() + 55.0), r.max - vec2(1.0, 8.0));
+                let mut u = ui.new_child(egui::UiBuilder::new().max_rect(area));
+                u.set_clip_rect(area);
+                egui::ScrollArea::vertical().id_salt(("guide", *page)).auto_shrink(false).show(&mut u, |ui| {
+                    let top = ui.min_rect().min;
+                    let mut f = super::guide::Flow { x: c.left(), w: c.width(), y: top.y + 18.0, t: Th { side: t.chat, line: t.chat, ..t }, ui };
+                    super::guide::PAGES[*page].1(&mut f);
+                    let end = f.y + 8.0;
+                    ui.allocate_rect(Rect::from_min_max(top, pos2(top.x + 10.0, end)), Sense::hover());
+                });
+                !shut
+            }
+            Dialog::Leave => {
+                title(ui, "Remove the shelf from this PC?");
+                let left = e.transfers().iter().filter(|x| x.kind == crate::engine::Way::Up).count();
+                let s = if left > 0 {
+                    format!("{} aren't in the channel yet. What's only in Teleshelf's own folder would be lost. Everything in the channel stays, and you can restore it with your recovery key.", show::count(left, "file", "files"))
+                } else {
+                    "Your files stay in the channel. To open them again, here or anywhere, you need your recovery key. Make sure you have it.".into()
+                };
+                para(ui.painter(), c.min + vec2(0.0, 28.0), &s, 13.5, W::N, if left > 0 { t.warn } else { t.sub }, c.width());
+                let (go, stop) = buttons(ui, "Remove from this PC", Kind::Danger, true);
+                if go {
+                    app.leave();
+                    return false;
+                }
+                !stop
+            }
+        }
+    }
+}

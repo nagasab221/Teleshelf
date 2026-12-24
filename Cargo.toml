@@ -18,6 +18,7 @@ anyhow = "1"
 base64 = "0.22"
 blake3 = "1.8"
 chacha20poly1305 = "0.11"
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "system_fonts", "links", "clipboard"] }
 getrandom = "0.3"
 grammers-mtsender = "0.12"
 grammers-session = { version = "0.12", default-features = false }
@@ -26,16 +27,22 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 libc = "0.2"
 parking_lot = "0.12"
 postcard = { version = "1", features = ["use-std"] }
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+unicode-bidi = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 zeroize = { version = "1", features = ["derive"] }
 zstd = "0.13"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 fuser = "0.23"
+ksni = "0.3"
 secret-service = { version = "6", default-features = false, features = ["rt-default", "crypto-rust"] }
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+raw-window-handle = "0.6"
 
 [dev-dependencies]
 tempfile = "3"

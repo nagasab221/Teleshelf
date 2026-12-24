@@ -490,3 +490,44 @@ async fn previews_travel_with_the_file() {
     assert!(w.fake.given.load(Relaxed) - before < 110_000);
     assert_eq!(b.e.content(id).unwrap().facts.width, 900);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn parts_downloaded_by_hand_can_be_unlocked() {
+    let w = world();
+    let (big, bytes) = w.file("holiday film.mkv", 7 * BLOCK_PLAIN + 1234);
+    let (small, words) = w.file("letter.txt", 900);
+    let a = pc(&w.fake, &w.key);
+    let f = a.e.new_folder(Id::ROOT, "2024").unwrap();
+    a.e.add_paths(f, vec![big, small]);
+    until("both to be there", || a.e.look(|ix| ix.find("2024/letter.txt").is_some())).await;
+    a.all_up().await;
+    // As they'd lie in the download folder: any names, and other things too.
+    let down = crate::test_dir();
+    let mut parts = vec![];
+    for (n, id) in w.fake.ids().into_iter().enumerate() {
+        let to = down.path().join(format!("download ({n})"));
+        if std::fs::copy(w.fake.doc_path(id), &to).is_ok() {
+            parts.push(to);
+        }
+    }
+    let strange = down.path().join("cat.jpg");
+    std::fs::write(&strange, noise(40_000)).unwrap();
+    parts.push(strange);
+    let out = crate::test_dir();
+    let r = crate::parts::unlock(&parts, &w.key, out.path()).unwrap();
+    assert_eq!((r.files.len(), r.missing.len(), r.damaged.len()), (2, 0, 0), "{r:?}");
+    assert!(r.foreign >= 1);
+    assert_eq!(std::fs::read(out.path().join("2024/holiday film.mkv")).unwrap(), bytes);
+    assert_eq!(std::fs::read(out.path().join("2024/letter.txt")).unwrap(), words);
+    // A second time doesn't write over the first.
+    assert_eq!(crate::parts::unlock(&parts, &w.key, out.path()).unwrap().files.len(), 2);
+    assert!(out.path().join("2024/letter (2).txt").exists());
+    // Another key opens nothing.
+    let r = crate::parts::unlock(&parts, &RecoveryKey::new_random(), out.path()).unwrap();
+    assert_eq!((r.files.len(), r.foreign), (0, parts.len()));
+    // One part gone: said, not made up.
+    let of_film: Vec<PathBuf> = parts.iter().filter(|p| std::fs::metadata(p).unwrap().len() > 2 * BLOCK_PLAIN as u64).cloned().collect();
+    let r = crate::parts::unlock(&of_film[1..], &w.key, out.path()).unwrap();
+    assert!(r.files.is_empty());
+    assert_eq!(r.missing[0].0, "2024/holiday film.mkv");
+}

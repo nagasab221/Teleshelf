@@ -1,14 +1,18 @@
+pub mod app;
 pub mod cache;
 pub mod crypto;
 pub mod engine;
 #[cfg(any(test, debug_assertions))]
 pub mod fake;
+pub mod home;
 pub mod index;
 pub mod media;
 pub mod model;
 #[cfg(target_os = "linux")]
 pub mod mount;
+pub mod parts;
 pub mod remote;
+pub mod single;
 pub mod tg;
 
 /// Temp folders for tests, on the disk: `/tmp` is often in memory, and these

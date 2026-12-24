@@ -20,6 +20,43 @@ pub struct Restore {
     pub problem: Option<String>,
 }
 
+/// Whether a recovery key belongs to what's in a channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fit {
+    Yes,
+    No,
+    /// There's no shelf in the channel.
+    Nothing,
+}
+
+/// Looks at the pinned list, or for want of one at the latest files.
+pub async fn fits(remote: &Remote, key: &crypto::RecoveryKey) -> Result<Fit, Error> {
+    let p = Patience::For(Duration::from_secs(40));
+    let k = key.label_key();
+    let ours = |m: &Message| m.doc.is_some() && Caption::read(&k, &m.text).is_some();
+    if let Some(m) = remote.pinned(p).await?
+        && ours(&m)
+    {
+        return Ok(Fit::Yes);
+    }
+    let mut to = remote.newest().await?;
+    let mut any = false;
+    for _ in 0..20 {
+        if to < 1 {
+            break;
+        }
+        let ids: Vec<i32> = ((to - 99).max(1)..=to).collect();
+        for m in remote.messages(&ids, p).await? {
+            if ours(&m) {
+                return Ok(Fit::Yes);
+            }
+            any |= m.doc.as_ref().is_some_and(|d| d.name.ends_with(".shelf"));
+        }
+        to -= 100;
+    }
+    Ok(if any { Fit::No } else { Fit::Nothing })
+}
+
 /// After a change, wait this long for more.
 const QUIET: Duration = Duration::from_secs(12);
 /// But not longer than this.

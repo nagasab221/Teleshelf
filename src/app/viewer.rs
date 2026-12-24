@@ -1,0 +1,222 @@
+//! Looking at pictures, over the whole window.
+
+use super::files::{Act, play};
+use super::pictures::{Pictures, unpack};
+use super::theme::*;
+use super::widgets::*;
+use super::{App, Msg, show};
+use crate::engine::Engine;
+use crate::media::{Kind as Sort, kind};
+use crate::model::Id;
+use eframe::egui::{self, Align2, Color32, Id as EId, Key, Modifiers, Rect, Sense, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2};
+use std::sync::Arc;
+use std::time::Duration;
+
+pub struct Viewer {
+    ids: Vec<Id>,
+    at: usize,
+    full: Vec<(Id, Option<TextureHandle>)>,
+    asked: Vec<Id>,
+    zoom: f32,
+    off: Vec2,
+}
+
+/// The largest side a picture is shown with.
+const MOST: u32 = 4096;
+
+impl Viewer {
+    pub fn new(ids: Vec<Id>, id: Id) -> Viewer {
+        let at = ids.iter().position(|i| *i == id).unwrap_or(0);
+        Viewer { ids, at, full: vec![], asked: vec![], zoom: 1.0, off: Vec2::ZERO }
+    }
+
+    pub fn got(&mut self, ctx: &egui::Context, id: Id, img: Option<egui::ColorImage>) {
+        self.asked.retain(|a| *a != id);
+        let tex = img.map(|i| ctx.load_texture("picture", i, TextureOptions::LINEAR));
+        self.full.push((id, tex));
+        // A few are kept, for going back and forth.
+        if self.full.len() > 5 {
+            self.full.remove(0);
+        }
+    }
+
+    fn ask(&mut self, app: &App, e: &Arc<Engine>, id: Id) {
+        if self.asked.contains(&id) || self.full.iter().any(|f| f.0 == id) || self.asked.len() > 3 {
+            return;
+        }
+        let Some((name, size)) = e.look(|ix| ix.get(id).map(|i| i.name.clone())).map(|n| (n, e.size(id))) else { return };
+        if kind(&name) != Sort::Picture || size > 300 << 20 {
+            return;
+        }
+        self.asked.push(id);
+        let (e, post) = (e.clone(), app.post.clone());
+        app.rt.spawn(async move {
+            let mut b = Vec::with_capacity(size as usize);
+            while (b.len() as u64) < size {
+                match e.read(id, b.len() as u64, 4 << 20, Duration::from_secs(60)).await {
+                    Ok(p) if !p.is_empty() => b.extend(p),
+                    _ => return post.send(Msg::Viewed(id, None)),
+                }
+            }
+            let img = tokio::task::spawn_blocking(move || unpack(&b, MOST).or_else(|| other(&b))).await.ok().flatten();
+            post.send(Msg::Viewed(id, img));
+        });
+    }
+
+    fn turn(&mut self, by: i64) {
+        self.at = (self.at as i64 + by).clamp(0, self.ids.len() as i64 - 1) as usize;
+        self.zoom = 1.0;
+        self.off = Vec2::ZERO;
+    }
+
+    /// Whether it stays open.
+    pub fn draw(&mut self, app: &mut App, e: &Arc<Engine>, ui: &mut Ui, full: Rect, pics: &mut Pictures, acts: &mut Vec<Act>) -> bool {
+        let mut stay = true;
+        egui::Area::new(EId::unique("viewer")).order(egui::Order::Foreground).fixed_pos(full.min).show(ui.ctx(), |ui| stay = self.inside(app, e, ui, full, pics, acts));
+        stay
+    }
+
+    fn inside(&mut self, app: &mut App, e: &Arc<Engine>, ui: &mut Ui, full: Rect, pics: &mut Pictures, acts: &mut Vec<Act>) -> bool {
+        let t = DARK;
+        let id = self.ids[self.at];
+        let Some((item, c)) = e.look(|ix| ix.get(id).cloned()).and_then(|i| Some((i, e.content(id)?))) else { return false };
+        let video = kind(&item.name) == Sort::Video;
+        self.ask(app, e, id);
+        // The next ones, before they're wanted.
+        for n in [self.at + 1, self.at.wrapping_sub(1)] {
+            if let Some(i) = self.ids.get(n).copied()
+                && !self.asked.contains(&id)
+            {
+                self.ask(app, e, i);
+            }
+        }
+
+        let bg = ui.interact(full, EId::unique("viewer bg"), Sense::click_and_drag());
+        ui.painter().rect_filled(full, 0.0, Color32::from_rgb(10, 14, 18));
+        let room = Rect::from_min_max(full.min + vec2(0.0, 54.0), full.max - vec2(0.0, 12.0));
+        let big = self.full.iter().find(|f| f.0 == id).map(|f| f.1.clone());
+        let small = pics.get(e, &app.rt, ui.ctx(), id, c.sid);
+        let (w, h) = match (&big, c.facts.width) {
+            (Some(Some(b)), _) => (b.resolution_vec2().x, b.resolution_vec2().y),
+            (_, n) if n > 0 => (c.facts.width as f32, c.facts.height as f32),
+            _ => small.as_ref().map_or((640.0, 400.0), |s| (s.resolution_vec2().x, s.resolution_vec2().y)),
+        };
+        let one = 1.0 / ui.ctx().pixels_per_point();
+        let fit = (room.width() - 24.0).max(10.0) / w;
+        let fit = fit.min(room.height() / h).min(if video { 9.0 } else { one.max(0.01) }).max(0.001);
+        let (scroll, zoom, at) = ui.input(|i| (i.smooth_scroll_delta().y, i.zoom_delta(), i.pointer.hover_pos()));
+        let by = zoom * (scroll * 0.004).exp();
+        if by != 1.0 && !video {
+            let new = (self.zoom * by).clamp(1.0, 24.0);
+            // The spot under the pointer stays there.
+            let p = at.unwrap_or(room.center()) - room.center();
+            self.off = p - (p - self.off) * (new / self.zoom);
+            self.zoom = new;
+        }
+        if bg.dragged() && self.zoom > 1.0 {
+            self.off += bg.drag_delta();
+        }
+        let size = vec2(w, h) * fit * self.zoom;
+        let limit = ((size - room.size()) / 2.0).max(Vec2::ZERO);
+        self.off = self.off.clamp(-limit, limit);
+        let r = Rect::from_center_size(room.center() + self.off, size);
+        let p = ui.painter().with_clip_rect(room);
+        match (&big, &small) {
+            (Some(Some(b)), _) => picture(&p, b, r, 0.0.into()),
+            (_, Some(s)) => picture(&p, s, r, 0.0.into()),
+            _ => {
+                p.rect_filled(r, 8.0, t.bubble);
+                icon(&p, Ic::Photo, r.center(), 40.0, t.sub);
+            }
+        }
+        if !video && big.is_none() {
+            let s = "Loading the full picture…";
+            let g = line(ui.painter(), s, 12.5, W::N, t.ink, 300.0);
+            let b = Rect::from_center_size(pos2(full.center().x, full.bottom() - 34.0), g.size() + vec2(24.0, 12.0));
+            ui.painter().rect_filled(b, 14.0, Color32::from_black_alpha(170));
+            text(ui.painter(), b.center(), Align2::CENTER_CENTER, s, 12.5, W::N, t.ink, 300.0);
+        }
+        if matches!(big, Some(None)) {
+            text(ui.painter(), pos2(full.center().x, full.bottom() - 34.0), Align2::CENTER_CENTER, "The full picture can't be shown. This is the preview.", 13.0, W::N, t.sub, 500.0);
+        }
+        let mut stay = true;
+        if video {
+            let q = ui.interact(Rect::from_center_size(room.center(), vec2(84.0, 84.0)), EId::unique("play"), Sense::click());
+            ui.painter().circle_filled(room.center(), if q.hovered() { 40.0 } else { 37.0 }, t.button);
+            play(ui.painter(), room.center(), 14.0, Color32::WHITE);
+            named(&q, "Play");
+            if q.clicked() || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space) || i.consume_key(Modifiers::NONE, Key::Enter)) {
+                acts.push(Act::Outside(id));
+            }
+        } else if bg.double_clicked() {
+            (self.zoom, self.off) = if self.zoom > 1.0 { (1.0, Vec2::ZERO) } else { ((one / fit).max(2.0), Vec2::ZERO) };
+        } else if bg.clicked() && !r.contains(at.unwrap_or(r.center())) {
+            stay = false;
+        }
+
+        // The bar on top.
+        let head = Rect::from_min_size(full.min, vec2(full.width(), 54.0));
+        ui.painter().rect_filled(head, 0.0, Color32::from_rgb(10, 14, 18));
+        let mut right = head.right() - 8.0;
+        let mut put = |ui: &mut Ui, i: Ic, tip: &str| {
+            right -= 38.0;
+            icon_button(ui, &t, Rect::from_min_size(pos2(right, head.top() + 9.0), vec2(36.0, 36.0)), i, tip, t.ink).clicked()
+        };
+        if put(ui, Ic::Close, "Close") {
+            stay = false;
+        }
+        if put(ui, Ic::Down, "Save a copy") {
+            acts.push(Act::Copy(vec![id]));
+        }
+        if put(ui, Ic::Eye, "Open with another program") {
+            acts.push(Act::Outside(id));
+        }
+        if put(ui, Ic::Folder, "Go to its folder") {
+            acts.push(Act::Find(id));
+            stay = false;
+        }
+        let x = head.left() + 18.0;
+        text(ui.painter(), pos2(x, head.top() + 19.0), Align2::LEFT_CENTER, &item.name, 14.0, W::M, t.ink, right - x - 20.0);
+        let mut s = format!("{}, {}", show::full(item.modified), show::size(c.size));
+        if self.ids.len() > 1 {
+            s += &format!(", {} of {}", self.at + 1, self.ids.len());
+        }
+        text(ui.painter(), pos2(x, head.top() + 37.0), Align2::LEFT_CENTER, &s, 12.0, W::N, t.sub, right - x - 20.0);
+
+        for (by, i, tip, x, on) in [(-1, Ic::Prev, "Previous", full.left() + 34.0, self.at > 0), (1, Ic::Next, "Next", full.right() - 34.0, self.at + 1 < self.ids.len())] {
+            if on {
+                let b = Rect::from_center_size(pos2(x, room.center().y), vec2(44.0, 44.0));
+                ui.painter().circle_filled(b.center(), 21.0, Color32::from_black_alpha(120));
+                if icon_button(ui, &t, b, i, tip, t.ink).clicked() {
+                    self.turn(by);
+                }
+            }
+        }
+        let hit = |k: Key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+        if hit(Key::ArrowRight) || hit(Key::ArrowDown) {
+            self.turn(1);
+        }
+        if hit(Key::ArrowLeft) || hit(Key::ArrowUp) {
+            self.turn(-1);
+        }
+        if hit(Key::Escape) {
+            stay = false;
+        }
+        stay
+    }
+}
+
+/// Kinds our own reader doesn't know, such as HEIC and AVIF.
+fn other(b: &[u8]) -> Option<egui::ColorImage> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut c = Command::new("ffmpeg").args(["-v", "error", "-i", "pipe:0", "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut to = c.stdin.take()?;
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            let _ = to.write_all(b);
+        });
+        let o = c.wait_with_output().ok()?;
+        unpack(&o.stdout, MOST)
+    })
+}

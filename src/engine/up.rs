@@ -29,51 +29,78 @@ const SMALL: u64 = 24 << 20;
 const TINY: u64 = 3 << 20;
 pub(super) const LANES: usize = 16;
 
+/// How adding went.
+#[derive(Default)]
+struct Added {
+    new: u32,
+    same: u32,
+    bad: u32,
+}
+
 impl Engine {
     /// Adds files and folders from this computer. They stay where they are and
     /// are read from there.
     pub fn add_paths(&self, parent: Id, paths: Vec<PathBuf>) {
         let e = self.arc();
         self.rt.spawn_blocking(move || {
-            let mut skipped = 0;
+            let mut n = Added::default();
             for p in paths {
-                skipped += e.add_path(parent, &p);
+                e.add(parent, &p, &mut n);
             }
+            let skipped = n.bad;
             e.go_up.notify_waiters();
             e.go_up.notify_one();
             if skipped > 0 {
                 e.say(format!("{skipped} {} couldn't be read and {} left out.", if skipped == 1 { "file" } else { "files" }, if skipped == 1 { "was" } else { "were" }));
+            } else if n.same > 0 {
+                let files = |n: u32| if n == 1 { "1 file".to_string() } else { format!("{n} files") };
+                e.say(match n.new {
+                    0 if n.same == 1 => "That's on the shelf already.".to_string(),
+                    0 => "Those are on the shelf already.".to_string(),
+                    new => format!("Added {}. {} {} here already.", files(new), files(n.same), if n.same == 1 { "was" } else { "were" }),
+                });
             }
         });
     }
 
     /// Returns how many couldn't be read.
     pub fn add_path(&self, parent: Id, path: &Path) -> u32 {
-        let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else { return 1 };
+        let mut n = Added::default();
+        self.add(parent, path, &mut n);
+        n.bad
+    }
+
+    fn add(&self, parent: Id, path: &Path, n: &mut Added) {
+        if self.add_one(parent, path, n).is_none() {
+            n.bad += 1;
+        }
+    }
+
+    fn add_one(&self, parent: Id, path: &Path, n: &mut Added) -> Option<()> {
+        let name = path.file_name()?.to_string_lossy().into_owned();
         // Our own folder can't go into itself.
         if path.starts_with(&self.dir) {
-            return 1;
+            return None;
         }
-        let Ok(m) = std::fs::metadata(path) else { return 1 };
+        let m = std::fs::metadata(path).ok()?;
         if m.is_dir() {
             if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) {
-                return 0;
+                return Some(());
             }
-            let Ok(list) = std::fs::read_dir(path) else { return 1 };
+            let list = std::fs::read_dir(path).ok()?;
             let folder = {
                 let mut c = self.change();
                 c.st.index.folders(parent, &name)
             };
             let mut list: Vec<PathBuf> = list.flatten().map(|e| e.path()).collect();
             list.sort();
-            return list.into_iter().map(|p| self.add_path(folder, &p)).sum();
+            list.iter().for_each(|p| self.add(folder, p, n));
+            return Some(());
         }
         if !m.is_file() {
-            return 0;
+            return Some(());
         }
-        if File::open(path).is_err() {
-            return 1;
-        }
+        File::open(path).ok()?;
         let stamp = Stamp::of(&m);
         let mut c = self.change();
         // The same file again, as when a folder is added a second time.
@@ -82,7 +109,8 @@ impl Engine {
             && c.st.content(old.id).is_some_and(|c| c.size == stamp.size)
             && old.modified == stamp.millis()
         {
-            return 0;
+            n.same += 1;
+            return Some(());
         }
         let content = Content::new(stamp.size, self.part_blocks);
         let mut i = c.st.index.new_item(parent, &name, Some(content.clone()));
@@ -91,7 +119,8 @@ impl Engine {
         c.st.set_here(id, |h| h.pending = Some(Pending { content, source: Source::File { path: path.into(), stamp }, going: None, queued: now(), paused: false, failed: None, from: 0 }));
         drop(c);
         self.entry_changed(id);
-        0
+        n.new += 1;
+        Some(())
     }
 
     pub(super) async fn run_uploads(self: Arc<Self>, lane: usize) {

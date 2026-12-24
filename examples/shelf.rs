@@ -59,6 +59,29 @@ async fn main() -> anyhow::Result<()> {
             let (at, len): (u64, usize) = (a[4].parse()?, a[5].parse()?);
             let b = e.read(find(&a[6]), at, len, Duration::from_secs(60)).await.map_err(|e| anyhow::anyhow!("{e}"))?;
             println!("{} bytes in {:.2} s, {}", b.len(), began.elapsed().as_secs_f32(), blake3::hash(&b).to_hex());
+            if let Ok(p) = std::env::var("OUT") {
+                std::fs::write(p, &b)?;
+            }
+        }
+        "soak" => {
+            // Small reads all over a file, one after the other: seconds, path.
+            let secs: u64 = a[4].parse()?;
+            let (id, mut x) = (find(&a[5]), 88_172_645_463_325_252u64);
+            let mut all = vec![];
+            while began.elapsed().as_secs() < secs {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                let at = x % (e.size(id) - 200_000);
+                let t = Instant::now();
+                let r = e.read(id, at, 200_000, Duration::from_secs(60)).await;
+                all.push(t.elapsed().as_secs_f32());
+                if t.elapsed().as_secs() > 8 || r.is_err() {
+                    println!("{at}: {:.1} s {:?}", t.elapsed().as_secs_f32(), r.map(|r| r.len()));
+                }
+            }
+            all.sort_by(f32::total_cmp);
+            println!("{} reads, half under {:.1} s, nine in ten under {:.1} s, slowest {:.1} s", all.len(), all[all.len() / 2], all[all.len() * 9 / 10], all[all.len() - 1]);
         }
         "rm" => {
             e.purge(&a[4..].iter().map(|p| find(p)).collect::<Vec<_>>());

@@ -9,7 +9,7 @@ mod up;
 mod work;
 
 pub use down::{Get, GetKind, ReadError};
-pub use list::Restore;
+pub use list::{Fit, Restore, fits};
 pub use work::Work;
 
 use crate::cache::Cache;
@@ -440,6 +440,10 @@ impl Engine {
     pub fn look<R>(&self, f: impl FnOnce(&Index) -> R) -> R {
         f(&self.st.lock().index)
     }
+    /// A steady look at everything, including what isn't up yet.
+    pub fn peek<R>(&self, f: impl FnOnce(&Peek) -> R) -> R {
+        f(&Peek(&self.st.lock()))
+    }
     pub fn changes(&self) -> u64 {
         self.st.lock().index.changes
     }
@@ -601,11 +605,7 @@ impl Engine {
         self.look(|ix| ix.all().map(Item::size).sum())
     }
     pub fn disk_free(&self) -> u64 {
-        use std::os::unix::ffi::OsStrExt;
-        let Ok(p) = std::ffi::CString::new(self.dir.as_os_str().as_bytes()) else { return 0 };
-        // SAFETY: a plain struct of numbers, filled by the call.
-        let mut v: libc::statvfs = unsafe { std::mem::zeroed() };
-        if unsafe { libc::statvfs(p.as_ptr(), &mut v) } != 0 { 0 } else { v.f_bavail as u64 * v.f_frsize as u64 }
+        free_at(&self.dir).unwrap_or(0)
     }
 
     pub fn restore_items(&self, ids: &[Id]) {
@@ -795,6 +795,25 @@ impl Engine {
     }
 }
 
+pub struct Peek<'a>(&'a State);
+
+impl Peek<'_> {
+    pub fn index(&self) -> &Index {
+        &self.0.index
+    }
+    /// What a file holds now.
+    pub fn content(&self, id: Id) -> Option<&Content> {
+        self.0.content(id)
+    }
+    /// Files that aren't up, and whether something is wrong with them.
+    pub fn waiting(&self) -> impl Iterator<Item = (Id, bool)> {
+        self.0.here.iter().filter_map(|(id, h)| h.pending.as_ref().map(|p| (*id, p.failed.is_some())))
+    }
+    pub fn keep(&self, id: Id) -> bool {
+        self.0.here.get(&id).is_some_and(|h| h.keep)
+    }
+}
+
 /// Holds the state while something is changed; afterwards the list is sent to
 /// the channel by and by, and the window is told.
 struct Change<'a> {
@@ -820,4 +839,25 @@ impl Drop for Change<'_> {
 
 fn explain(e: &tg::Error) -> String {
     e.to_string()
+}
+
+impl Engine {
+    /// Bytes of these files that are on this computer.
+    pub fn held(&self, ids: &[Id]) -> u64 {
+        let list: Vec<(Id, u64, bool)> = {
+            let st = self.st.lock();
+            ids.iter().filter_map(|id| st.content(*id).map(|c| (c.sid, c.size, st.here.get(id).is_some_and(|h| h.pending.is_some())))).collect()
+        };
+        list.into_iter().map(|(sid, size, pending)| if pending { size } else { self.cache.peek(sid, size).map_or(0, |b| b.held()) }).sum()
+    }
+}
+
+/// Room left on the disk a path is on, or will be on.
+pub fn free_at(p: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let p = p.ancestors().find(|p| p.exists())?;
+    let p = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
+    // SAFETY: a plain struct of numbers, filled by the call.
+    let mut v: libc::statvfs = unsafe { std::mem::zeroed() };
+    (unsafe { libc::statvfs(p.as_ptr(), &mut v) } == 0).then_some(v.f_bavail as u64 * v.f_frsize as u64)
 }

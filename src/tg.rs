@@ -86,6 +86,12 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// `TELESHELF_LOG=1` tells of every request.
+fn log_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("TELESHELF_LOG").is_some())
+}
+
 fn odd<T>(s: impl std::fmt::Debug) -> Result<T> {
     let mut s = format!("{s:?}");
     s.truncate(s.char_indices().nth(200).map_or(s.len(), |c| c.0));
@@ -112,6 +118,8 @@ struct Link {
     session: Arc<MemorySession>,
     api_id: i32,
     live: Mutex<Live>,
+    /// When it last gave an answer.
+    heard: Mutex<Instant>,
     /// Datacentres this login was brought to.
     brought: tokio::sync::Mutex<Vec<i32>>,
 }
@@ -231,6 +239,8 @@ pub struct Tg {
     heard: Mutex<Option<mpsc::UnboundedReceiver<UpdatesLike>>>,
     outbox: Mutex<VecDeque<Letter>>,
     posting: Arc<tokio::sync::Mutex<()>>,
+    /// How long a block takes these days, in milliseconds.
+    pace: AtomicU64,
     /// The newest message seen.
     pub top: AtomicI32,
     closing: AtomicBool,
@@ -270,7 +280,7 @@ impl Tg {
         let link = |updates: Option<mpsc::UnboundedSender<UpdatesLike>>| {
             let session = fresh();
             let (pool, task) = open_pool(&session, creds.api_id, updates);
-            Link { session, api_id: creds.api_id, live: Mutex::new(Live { turn: 0, pool, task }), brought: Default::default() }
+            Link { session, api_id: creds.api_id, live: Mutex::new(Live { turn: 0, pool, task }), heard: Mutex::new(Instant::now()), brought: Default::default() }
         };
         Arc::new(Tg {
             main: link(Some(tx)),
@@ -285,6 +295,7 @@ impl Tg {
             heard: Mutex::new(Some(rx)),
             outbox: Default::default(),
             posting: Default::default(),
+            pace: AtomicU64::new(2000),
             top: AtomicI32::new(0),
             closing: AtomicBool::new(false),
         })
@@ -332,7 +343,24 @@ impl Tg {
                 (l.turn, l.pool.clone())
             };
             let to = dc.unwrap_or_else(|| link.session.home_dc_id().unwrap_or(2));
-            let why = match tokio::time::timeout(limit, pool.invoke_in_dc(to, req)).await {
+            let asked = Instant::now();
+            if log_on() {
+                eprintln!("tg … link {:p}: {}", link, std::any::type_name::<R>().rsplit("::").next().unwrap_or(""));
+            }
+            let answer = tokio::time::timeout(limit, pool.invoke_in_dc(to, req)).await;
+            if log_on() {
+                let what = std::any::type_name::<R>().rsplit("::").next().unwrap_or("");
+                let how = match &answer {
+                    Ok(Ok(_)) => "ok".to_string(),
+                    Ok(Err(e)) => e.to_string(),
+                    Err(_) => "no answer".into(),
+                };
+                eprintln!("tg {:.1} s, dc {to}, link {:p}: {what}: {how}", asked.elapsed().as_secs_f32(), link);
+            }
+            if matches!(answer, Ok(Ok(_) | Err(InvocationError::Rpc(_)))) {
+                *link.heard.lock() = Instant::now();
+            }
+            let why = match answer {
                 Ok(Ok(v)) => {
                     self.set_status(|s| {
                         s.offline = false;
@@ -456,6 +484,14 @@ impl Tg {
         }
         self.share_login().await;
         Ok(())
+    }
+
+    /// Checks the API ID and hash alone, without signing in as anybody.
+    pub async fn check_api(&self) -> Result<()> {
+        let req = f::auth::ExportLoginToken { api_id: self.creds.api_id, api_hash: self.creds.api_hash.clone(), except_ids: vec![] };
+        let r = self.ask(&req, Patience::For(Duration::from_secs(25))).await;
+        self.set_status(|s| s.trouble = None);
+        r.map(|_| ())
     }
 
     /// The movers use the same login as the main connection.
@@ -821,12 +857,11 @@ impl Tg {
             Some(d) => d,
             None => self.fetch_doc(msg, patience).await?,
         };
-        let link = self.mover();
         let mut renewed = false;
         loop {
             let location = t::InputDocumentFileLocation { id: doc.id, access_hash: doc.hash, file_reference: doc.reference.clone(), thumb_size: String::new() };
             let req = f::upload::GetFile { precise: true, cdn_supported: false, location: location.into(), offset: at as i64, limit: aligned_len(len) };
-            match self.call(link, Some(doc.dc), &req, Duration::from_secs(90), patience).await {
+            match self.get_file(doc.dc, &req, patience).await {
                 Ok(e::upload::File::File(f)) => {
                     let mut b = f.bytes;
                     b.truncate(len);
@@ -841,6 +876,43 @@ impl Tg {
                 Err(e) => return Err(e),
             }
         }
+    }
+
+    /// Now and then a request gets stuck while others fly by. If it takes far
+    /// longer than usual, it's sent on another connection as well.
+    async fn get_file(&self, dc: i32, req: &f::upload::GetFile, patience: Patience) -> Result<e::upload::File> {
+        let began = Instant::now();
+        let limit = Duration::from_secs(60);
+        let link = self.mover();
+        let turn = link.live.lock().turn;
+        let first = self.call(link, Some(dc), req, limit, patience);
+        tokio::pin!(first);
+        let late = Duration::from_millis((self.pace.load(Relaxed) * 3).clamp(5000, 25_000));
+        let r = match tokio::time::timeout(late, &mut first).await {
+            Ok(r) => r,
+            Err(_) => {
+                if log_on() {
+                    eprintln!("tg late after {:.1} s on {link:p}, asking again", late.as_secs_f32());
+                }
+                let other = self.call(self.mover(), Some(dc), req, limit, patience);
+                tokio::pin!(other);
+                tokio::select! {
+                    r = &mut first => if r.is_ok() { r } else { other.await },
+                    r = &mut other => {
+                        // Not a word from it since: it's dead.
+                        if r.is_ok() && *link.heard.lock() < began {
+                            self.reset(link, turn);
+                        }
+                        if r.is_ok() { r } else { first.await }
+                    }
+                }
+            }
+        };
+        if r.is_ok() {
+            let took = began.elapsed().as_millis() as u64;
+            self.pace.store((self.pace.load(Relaxed) * 7 + took) / 8, Relaxed);
+        }
+        r
     }
 
     async fn fetch_doc(&self, msg: i32, patience: Patience) -> Result<Doc> {

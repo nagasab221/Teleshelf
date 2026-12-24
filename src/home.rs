@@ -1,0 +1,282 @@
+//! What Teleshelf keeps on this computer: settings, secrets, and where.
+
+use crate::crypto::{self, RecoveryKey};
+use crate::engine::{Engine, Limits};
+use crate::model::PART_BLOCKS;
+use crate::remote::Remote;
+use crate::tg::{Creds, Login, Tg};
+use anyhow::Context;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// 0 until it's set up.
+    pub channel: i64,
+    pub channel_title: String,
+    pub bot: String,
+    pub folder: PathBuf,
+    /// Whether the folder is shown at all.
+    pub folder_on: bool,
+    pub limits: Limits,
+    pub light: bool,
+    pub view: View,
+    pub about: bool,
+    /// Closing the window leaves it running.
+    pub tray: bool,
+    pub autostart: bool,
+    pub size: (f32, f32),
+    pub paused: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum View {
+    #[default]
+    Chat,
+    List,
+    Wall,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { channel: 0, channel_title: String::new(), bot: String::new(), folder: home().join("Teleshelf"), folder_on: true, limits: Limits::default(), light: false, view: View::Chat, about: true, tray: true, autostart: true, size: (1180.0, 760.0), paused: false }
+    }
+}
+
+/// Everything that must stay secret. It's in the system's password store.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Secrets {
+    pub api_id: i32,
+    pub api_hash: String,
+    pub bot_token: String,
+    pub key: [u8; 16],
+}
+
+impl Secrets {
+    pub fn creds(&self) -> Creds {
+        Creds { api_id: self.api_id, api_hash: self.api_hash.clone(), bot_token: self.bot_token.clone() }
+    }
+    pub fn recovery(&self) -> RecoveryKey {
+        RecoveryKey::from_bytes(self.key)
+    }
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME").map_or_else(|| "/".into(), PathBuf::from)
+}
+
+fn xdg(var: &str, or: &str) -> PathBuf {
+    std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home().join(or))
+}
+
+/// The folders. `TELESHELF_HOME` puts everything in one place instead, for a
+/// second shelf or for trying things.
+#[derive(Clone, Debug)]
+pub struct Home {
+    pub config: PathBuf,
+    pub data: PathBuf,
+    /// A place of its own, so its secrets must be told apart too.
+    pub own: Option<String>,
+}
+
+impl Home {
+    pub fn find() -> Home {
+        match std::env::var_os("TELESHELF_HOME") {
+            Some(h) => {
+                let h = std::path::absolute(h).unwrap_or_default();
+                Home { config: h.clone(), data: h.join("shelf"), own: Some(blake3::hash(h.to_string_lossy().as_bytes()).to_hex()[..12].to_string()) }
+            }
+            None => Home { config: xdg("XDG_CONFIG_HOME", ".config").join("teleshelf"), data: xdg("XDG_DATA_HOME", ".local/share").join("teleshelf"), own: None },
+        }
+    }
+
+    fn settings_path(&self) -> PathBuf {
+        self.config.join("settings.json")
+    }
+    pub fn settings(&self) -> Settings {
+        std::fs::read(self.settings_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+    pub fn save(&self, s: &Settings) -> std::io::Result<()> {
+        std::fs::create_dir_all(&self.config)?;
+        write_safely(&self.settings_path(), &serde_json::to_vec_pretty(s).expect("settings are plain"), 0o644)
+    }
+
+    // ---- secrets ----
+
+    fn secrets_file(&self) -> PathBuf {
+        self.config.join("secrets.json")
+    }
+
+    /// `Ok(None)`: there are none. An error: they can't be reached, which
+    /// isn't the same.
+    pub async fn secrets(&self) -> anyhow::Result<Option<Secrets>> {
+        if let Ok(b) = std::fs::read(self.secrets_file()) {
+            return Ok(Some(serde_json::from_slice(&b).context("secrets.json is damaged")?));
+        }
+        if self.in_file() {
+            return Ok(None);
+        }
+        let text = store::load(&self.name()).await?;
+        Ok(match text {
+            Some(t) => Some(serde_json::from_slice(&t).context("the entry in the password store is damaged")?),
+            None => None,
+        })
+    }
+
+    /// Says whether they went to the password store; if there is none, they
+    /// are in a file only this user can read.
+    pub async fn keep_secrets(&self, s: &Secrets) -> anyhow::Result<bool> {
+        let text = serde_json::to_vec(s)?;
+        if !self.in_file() {
+            match store::save(&self.name(), &text).await {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(self.secrets_file());
+                    return Ok(true);
+                }
+                Err(e) => eprintln!("teleshelf: no password store: {e}"),
+            }
+        }
+        std::fs::create_dir_all(&self.config)?;
+        write_safely(&self.secrets_file(), &text, 0o600)?;
+        Ok(false)
+    }
+
+    pub async fn forget_secrets(&self) {
+        let _ = std::fs::remove_file(self.secrets_file());
+        let _ = std::fs::remove_file(self.data.join("login"));
+        if !self.in_file() {
+            let _ = store::remove(&self.name()).await;
+        }
+    }
+
+    fn in_file(&self) -> bool {
+        std::env::var_os("TELESHELF_SECRETS_IN_FILE").is_some()
+    }
+    fn name(&self) -> String {
+        self.own.clone().unwrap_or_else(|| "main".into())
+    }
+
+    // ---- the login, sealed ----
+
+    pub fn login(&self, key: &RecoveryKey) -> Option<Login> {
+        let b = std::fs::read(self.data.join("login")).ok()?;
+        serde_json::from_slice(&crypto::open(&key.label_key(), b"login", &b).ok()?).ok()
+    }
+    pub fn keep_login(&self, key: &RecoveryKey, l: &Login) {
+        let _ = std::fs::create_dir_all(&self.data);
+        let b = crypto::seal(&key.label_key(), b"login", &serde_json::to_vec(l).expect("a login is plain"));
+        let _ = write_safely(&self.data.join("login"), &b, 0o600);
+    }
+
+    /// Opens the shelf that was set up. Doesn't connect yet.
+    pub fn open(&self, set: &Settings, sec: &Secrets) -> anyhow::Result<(Arc<Engine>, Option<Arc<Tg>>)> {
+        std::fs::create_dir_all(&self.data)?;
+        #[cfg(any(test, debug_assertions))]
+        if let Some(d) = std::env::var_os("TELESHELF_PRETEND") {
+            let f = crate::fake::Fake::new(d.into());
+            let speed = std::env::var("TELESHELF_PRETEND_SPEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+            f.speed.store(speed, std::sync::atomic::Ordering::Relaxed);
+            return Ok((Engine::open(&self.data, &sec.recovery(), Remote::Fake(f), 1, set.limits.clone(), PART_BLOCKS)?, None));
+        }
+        let tg = Tg::new(sec.creds(), self.login(&sec.recovery()));
+        let e = Engine::open(&self.data, &sec.recovery(), Remote::Tg(tg.clone()), set.channel, set.limits.clone(), PART_BLOCKS)?;
+        Ok((e, Some(tg)))
+    }
+
+    /// Forgets the shelf on this computer. The channel isn't touched.
+    pub async fn leave(&self) -> anyhow::Result<()> {
+        self.forget_secrets().await;
+        for f in ["shelf.db", "shelf.db-wal", "shelf.db-shm", "login"] {
+            let _ = std::fs::remove_file(self.data.join(f));
+        }
+        for d in ["cache", "thumbs", "work"] {
+            let _ = std::fs::remove_dir_all(self.data.join(d));
+        }
+        let mut s = self.settings();
+        s.channel = 0;
+        s.channel_title.clear();
+        s.bot.clear();
+        self.save(&s)?;
+        Ok(())
+    }
+
+    // ---- starting at login ----
+
+    pub fn set_autostart(&self, on: bool) {
+        if self.own.is_some() {
+            return;
+        }
+        let p = xdg("XDG_CONFIG_HOME", ".config").join("autostart/teleshelf.desktop");
+        if !on {
+            let _ = std::fs::remove_file(p);
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else { return };
+        let exe = exe.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%");
+        let _ = std::fs::create_dir_all(p.parent().expect("it has one"));
+        let _ = std::fs::write(p, format!("[Desktop Entry]\nType=Application\nName=Teleshelf\nIcon=teleshelf\nExec=\"{exe}\" --hidden\nX-GNOME-Autostart-enabled=true\n"));
+    }
+}
+
+/// For the recovery key, where the person wants it.
+pub fn write_private(p: &Path, b: &[u8]) -> std::io::Result<()> {
+    write_safely(p, b, 0o600)
+}
+
+/// All of it or nothing, even if the power goes.
+fn write_safely(p: &Path, b: &[u8], mode: u32) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = p.with_extension("new");
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&tmp)?;
+    f.write_all(b)?;
+    f.sync_all()?;
+    std::fs::rename(tmp, p)
+}
+
+/// The system's password store (KWallet, GNOME Keyring and others).
+mod store {
+    use secret_service::{EncryptionType, SecretService};
+    use std::collections::HashMap;
+
+    fn about(name: &str) -> HashMap<&str, &str> {
+        HashMap::from([("application", "teleshelf"), ("shelf", name)])
+    }
+
+    pub async fn load(name: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        let ss = SecretService::connect(EncryptionType::Dh).await?;
+        let found = ss.search_items(about(name)).await?;
+        let item = match (found.unlocked.first(), found.locked.first()) {
+            (Some(i), _) => i,
+            (None, Some(i)) => {
+                i.unlock().await?;
+                i
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(item.get_secret().await?))
+    }
+
+    pub async fn save(name: &str, secret: &[u8]) -> anyhow::Result<()> {
+        let ss = SecretService::connect(EncryptionType::Dh).await?;
+        let c = ss.get_default_collection().await?;
+        if c.is_locked().await? {
+            c.unlock().await?;
+        }
+        c.create_item("Teleshelf", about(name), secret, true, "application/json").await?;
+        // Trust, but check: some stores say yes and keep nothing.
+        anyhow::ensure!(load(name).await?.as_deref() == Some(secret), "the password store didn't keep it");
+        Ok(())
+    }
+
+    pub async fn remove(name: &str) -> anyhow::Result<()> {
+        let ss = SecretService::connect(EncryptionType::Dh).await?;
+        for i in ss.search_items(about(name)).await?.unlocked {
+            i.delete().await?;
+        }
+        Ok(())
+    }
+}
