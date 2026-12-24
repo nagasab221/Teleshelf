@@ -141,7 +141,7 @@ impl Prefs {
             let top = ui.min_rect().min;
             let x = top.x + ((body.width() - w) / 2.0).max(16.0);
             let mut y = top.y + 14.0;
-            for n in 0..6 {
+            for n in [0, 1, 6, 2, 3, 4, 5] {
                 y = self.card(app, e, ui, Rect::from_min_size(pos2(x, y), vec2(w, 10.0)), n, dialog) + 14.0;
             }
             ui.allocate_rect(Rect::from_min_max(top, pos2(top.x + 10.0, y)), egui::Sense::hover());
@@ -150,7 +150,7 @@ impl Prefs {
 
     fn card(&mut self, app: &mut App, e: &Arc<Engine>, ui: &mut Ui, r: Rect, n: usize, dialog: &mut Option<Dialog>) -> f32 {
         let t = app.t;
-        let title = ["Your shelf", "Folder on this PC", "Space and trash", "Speed", "Teleshelf itself", "If all else fails"][n];
+        let title = ["Your shelf", "Folder on this PC", "Space and trash", "Speed", "Teleshelf itself", "If all else fails", "Backups"][n];
         text(ui.painter(), pos2(r.left() + 4.0, r.top() + 9.0), Align2::LEFT_CENTER, title, 12.5, W::M, t.sub, r.width());
         // The card goes behind what's drawn next, once its height is known.
         let under = ui.painter().add(egui::Shape::Noop);
@@ -271,6 +271,39 @@ impl Prefs {
                 if switch_at(c.ui, &t, pos2(q.right() - 16.0, q.center().y), "Start when I log in", &mut app.set.autostart).changed() {
                     save = true;
                     app.home.set_autostart(app.set.autostart);
+                }
+            }
+            6 => {
+                let q = c.line("Folders kept on the shelf", "What's new or changed in them goes up by itself. Files you delete here stay on the shelf.");
+                if c.button(q, "Add a folder…", Kind::Soft) {
+                    let post = app.post.clone();
+                    app.rt.spawn(async move {
+                        if let Some(f) = rfd::AsyncFileDialog::new().set_title("Which folder should be backed up?").pick_folder().await {
+                            post.send(Msg::Backup(f.path().into()));
+                        }
+                    });
+                }
+                for b in e.backups() {
+                    c.rule();
+                    let mut about = match &b.problem {
+                        Some(p) => p.clone(),
+                        None if !b.looked => "Not looked at yet.".into(),
+                        None => show::count(b.files as usize, "file", "files"),
+                    };
+                    if b.bad > 0 {
+                        about += &format!(", {} be read", show::count(b.bad as usize, "can't", "can't"));
+                    }
+                    let q = c.line(&nice(&b.path), &about);
+                    if c.button(q, "Stop", Kind::Soft) {
+                        e.stop_backup(&b.path);
+                        app.say(format!("{} isn't backed up any more. What's on the shelf stays there.", b.path.file_name().unwrap_or_default().to_string_lossy()));
+                    }
+                }
+                c.rule();
+                let q = c.line("Right-click menu in Dolphin", "\"Back up this folder\" for folders, and \"Send to Teleshelf\" for everything.");
+                if switch_at(c.ui, &t, pos2(q.right() - 16.0, q.center().y), "Right-click menu in Dolphin", &mut app.set.menu).changed() {
+                    save = true;
+                    app.home.set_menu(app.set.menu);
                 }
             }
             _ => {

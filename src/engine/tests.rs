@@ -599,3 +599,85 @@ async fn files_can_be_opened_right_after_the_start() {
     assert!(t.elapsed() < Duration::from_millis(450));
     assert_eq!(a.text("x.bin").await, bytes);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backed_up_folder_stays_up_to_date() {
+    let w = world();
+    let root = w.files.path().join("Work");
+    std::fs::create_dir_all(root.join("a/b")).unwrap();
+    // Written a while ago, unless told otherwise.
+    let put = |rel: &str, data: &[u8], ago: u64| {
+        let p = root.join(rel);
+        std::fs::write(&p, data).unwrap();
+        std::fs::File::options().write(true).open(&p).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(ago)).unwrap();
+    };
+    let (one, two) = (noise(700_000), noise(40_000));
+    put("one.bin", &one, 500);
+    put("a/b/two.bin", &two, 400);
+    put("fresh.bin", b"being written", 0);
+    put("big.crdownload", b"half", 300);
+    std::os::unix::fs::symlink(&root, root.join("round")).unwrap();
+    let pc = pc(&w.fake, &w.key);
+    until("ready", || pc.e.is_ready()).await;
+    // One of them was sent by hand before.
+    pc.e.add_paths(Id::ROOT, vec![root.join("a/b/two.bin")]);
+    until("the first one", || pc.e.look(|ix| ix.find("two.bin").and_then(|i| ix.get(i)).is_some_and(|i| i.is_up()))).await;
+    let posted = w.fake.ids().len();
+
+    put("fresh.bin", b"being written", 0);
+    pc.e.add_backup(&root).unwrap();
+    assert!(pc.e.add_backup(&root).is_err(), "twice");
+    assert!(pc.e.add_backup(&root.join("a")).is_err(), "inside");
+    assert!(pc.e.add_backup(Path::new("/")).is_err());
+    let look = async |pc: &Pc| {
+        let e = pc.e.clone();
+        tokio::task::spawn_blocking(move || e.look_at_backups()).await.unwrap()
+    };
+    assert!(look(&pc).await, "the fresh one is for later");
+    pc.all_up().await;
+    assert_eq!(pc.paths(), ["Work", "Work/one.bin", "two.bin"]);
+    assert_eq!(pc.text("Work/one.bin").await, one);
+    assert!(w.fake.ids().len() > posted);
+
+    // Changed: the same file with new content. Deleted here: stays there.
+    let new = noise(900_000);
+    put("one.bin", &new, 100);
+    put("fresh.bin", b"finished", 50);
+    look(&pc).await;
+    pc.all_up().await;
+    assert_eq!(pc.paths(), ["Work", "Work/fresh.bin", "Work/one.bin", "two.bin"]);
+    assert_eq!(pc.text("Work/one.bin").await, new);
+    std::fs::remove_file(root.join("fresh.bin")).unwrap();
+    look(&pc).await;
+    assert!(pc.paths().contains(&"Work/fresh.bin".to_string()));
+
+    // Thrown away on the shelf: doesn't come back by itself.
+    let id = pc.e.look(|ix| ix.find("Work/one.bin")).unwrap();
+    pc.e.trash(&[id]);
+    look(&pc).await;
+    assert!(pc.e.transfers().is_empty());
+    assert!(!pc.paths().contains(&"Work/one.bin".to_string()));
+
+    // Remembered after a restart.
+    let pc = pc.restart(&w.fake, &w.key).await;
+    until("ready again", || pc.e.is_ready()).await;
+    put("a/three.bin", b"three", 60);
+    look(&pc).await;
+    pc.all_up().await;
+    assert_eq!(pc.paths(), ["Work", "Work/a", "Work/a/three.bin", "Work/fresh.bin", "two.bin"]);
+    assert_eq!(pc.e.backups()[0].files, 3);
+
+    // Another version was made on the shelf: neither is lost.
+    let id = pc.e.look(|ix| ix.find("Work/a/three.bin")).unwrap();
+    pc.e.set_modified(id, 1_000_000);
+    put("a/three.bin", b"three, longer", 30);
+    look(&pc).await;
+    pc.all_up().await;
+    assert_eq!(pc.paths().iter().filter(|p| p.starts_with("Work/a/three")).count(), 2);
+
+    pc.e.stop_backup(&root.canonicalize().unwrap());
+    put("four.bin", b"four", 60);
+    look(&pc).await;
+    assert!(pc.e.transfers().is_empty() && pc.e.backups().is_empty());
+    assert!(root.join("one.bin").exists());
+}

@@ -47,6 +47,7 @@ pub enum Msg {
     /// A place was chosen for copies.
     SaveTo(PathBuf, Vec<Id>),
     Folder(PathBuf),
+    Backup(PathBuf),
     Setup(setup::News),
     Viewed(Id, Option<egui::ColorImage>),
     Checked(Result<Vec<Id>, String>),
@@ -113,6 +114,7 @@ pub struct App {
     tray: Option<tray::Tray>,
     toast: Option<Toast>,
     waiting: Vec<PathBuf>,
+    to_back_up: Vec<PathBuf>,
     #[cfg(target_os = "linux")]
     dnd: Option<dnd::Dnd>,
     dnd_tried: bool,
@@ -150,6 +152,7 @@ pub fn run(home: Home, rt: &tokio::runtime::Runtime, door: Door, wish: Wish, hid
         tray,
         toast: None,
         waiting: vec![],
+        to_back_up: vec![],
         #[cfg(target_os = "linux")]
         dnd: None,
         dnd_tried: false,
@@ -157,8 +160,10 @@ pub fn run(home: Home, rt: &tokio::runtime::Runtime, door: Door, wish: Wish, hid
         script: script::Script::load(),
     };
     app.open_shelf();
-    if let Wish::Add(l) = wish {
-        app.waiting = l;
+    match wish {
+        Wish::Add(l) => app.waiting = l,
+        Wish::Backup(l) => app.to_back_up = l,
+        _ => {}
     }
     // Without a way back, it can't stay out of sight.
     let mut open = !hidden || app.tray.is_none() || app.set.channel == 0;
@@ -276,8 +281,8 @@ impl App {
             match self.rx.recv_timeout(Duration::from_secs(2)) {
                 Ok(Msg::Wish(Wish::Show)) => return true,
                 Ok(Msg::Wish(Wish::Quit)) | Err(RecvTimeoutError::Disconnected) => return false,
-                Ok(Msg::Wish(Wish::Add(l))) => {
-                    self.take_in(l);
+                Ok(m @ Msg::Wish(Wish::Add(_) | Wish::Backup(_))) => {
+                    self.got(m);
                     return true;
                 }
                 Ok(m) => self.got(m),
@@ -368,6 +373,9 @@ impl App {
         self.mount();
         let l = std::mem::take(&mut self.waiting);
         self.take_in(l);
+        let l = std::mem::take(&mut self.to_back_up);
+        self.back_up(l);
+        self.home.set_menu(self.set.menu);
     }
 
     fn mount(&mut self) {
@@ -407,6 +415,19 @@ impl App {
         }
     }
 
+    /// Keeps folders on the shelf from now on.
+    pub fn back_up(&mut self, l: Vec<PathBuf>) {
+        let Some(s) = &self.shelf else { return self.to_back_up.extend(l) };
+        let (e, post) = (s.engine.clone(), self.post.clone());
+        self.rt.spawn_blocking(move || {
+            for p in l {
+                if let Err(why) = e.add_backup(&p) {
+                    post.send(Msg::Say(why));
+                }
+            }
+        });
+    }
+
     fn got(&mut self, m: Msg) {
         match m {
             Msg::Wish(Wish::Show) => {
@@ -422,6 +443,8 @@ impl App {
                 }
             }
             Msg::Wish(Wish::Add(l)) => self.take_in(l),
+            Msg::Wish(Wish::Backup(l)) => self.back_up(l),
+            Msg::Backup(p) => self.back_up(vec![p]),
             Msg::Opened(Ok(Some(o))) => self.enter(o),
             // Set up once, but the secrets are gone: like on a new computer.
             Msg::Opened(Ok(None)) => {

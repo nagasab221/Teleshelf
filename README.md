@@ -39,6 +39,8 @@ It takes about ten minutes. Each entry is checked at once.
 - **One tick:** the file is only on this computer. **Two ticks:** it's in the channel.
 - **Free up space here** removes the copy on this computer, **Keep on this PC** always keeps one.
 - **Deleted files** wait in the trash for 30 days.
+- **Back up a folder:** right-click it in Dolphin and choose *Back up this folder with Teleshelf*, or add it under *Backups* in the settings. New and changed files in it go up by themselves while Teleshelf runs. Deleting a file on the computer doesn't delete it from the shelf. Links and unfinished downloads are left out.
+- The folder and the right-click menu can be switched off, in the setup and in the settings.
 - **Two looks:** *Chat* (like Telegram) or *Cloud* (a tree of folders and cards). Choose under *Look* in the settings.
 - Closing the window leaves Teleshelf running in the panel. **Ctrl+Q** quits.
 

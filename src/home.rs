@@ -28,6 +28,8 @@ pub struct Settings {
     /// Closing the window leaves it running.
     pub tray: bool,
     pub autostart: bool,
+    /// Teleshelf in the right-click menu of the file manager.
+    pub menu: bool,
     pub size: (f32, f32),
     pub paused: bool,
 }
@@ -52,7 +54,7 @@ pub enum View {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { channel: 0, channel_title: String::new(), bot: String::new(), folder: home().join("Teleshelf"), folder_on: true, limits: Limits::default(), light: false, look: Look::Chat, view: View::Chat, about: true, tray: true, autostart: true, size: (1180.0, 760.0), paused: false }
+        Settings { channel: 0, channel_title: String::new(), bot: String::new(), folder: home().join("Teleshelf"), folder_on: true, limits: Limits::default(), light: false, look: Look::Chat, view: View::Chat, about: true, tray: true, autostart: true, menu: true, size: (1180.0, 760.0), paused: false }
     }
 }
 
@@ -204,7 +206,7 @@ impl Home {
     /// Forgets the shelf on this computer. The channel isn't touched.
     pub async fn leave(&self) -> anyhow::Result<()> {
         self.forget_secrets().await;
-        for f in ["shelf.db", "shelf.db-wal", "shelf.db-shm", "login"] {
+        for f in ["shelf.db", "shelf.db-wal", "shelf.db-shm", "backups.db", "backups.db-wal", "backups.db-shm", "login"] {
             let _ = std::fs::remove_file(self.data.join(f));
         }
         for d in ["cache", "thumbs", "work"] {
@@ -216,6 +218,18 @@ impl Home {
         s.bot.clear();
         self.save(&s)?;
         Ok(())
+    }
+
+    // ---- the right-click menu ----
+
+    /// "Send to Teleshelf" and "Back up this folder" in Dolphin's menu.
+    pub fn set_menu(&self, on: bool) {
+        // A second shelf has none.
+        if self.own.is_some() {
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else { return };
+        write_menu(&xdg("XDG_DATA_HOME", ".local/share").join("kio/servicemenus"), &exe, on);
     }
 
     // ---- starting at login ----
@@ -233,6 +247,31 @@ impl Home {
         let exe = exe.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%");
         let _ = std::fs::create_dir_all(p.parent().expect("it has one"));
         let _ = std::fs::write(p, format!("[Desktop Entry]\nType=Application\nName=Teleshelf\nIcon=teleshelf\nExec=\"{exe}\" --hidden\nX-GNOME-Autostart-enabled=true\n"));
+    }
+}
+
+fn write_menu(dir: &Path, exe: &Path, on: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let exe = exe.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%");
+    let all = [
+        ("send-to-teleshelf.desktop", "application/octet-stream;inode/directory;", "send", "Send to Teleshelf", ""),
+        ("back-up-with-teleshelf.desktop", "inode/directory;", "backup", "Back up this folder with Teleshelf", "--backup "),
+    ];
+    for (file, kinds, action, name, with) in all {
+        let p = dir.join(file);
+        if !on {
+            let _ = std::fs::remove_file(p);
+            continue;
+        }
+        let s = format!("[Desktop Entry]\nType=Service\nMimeType={kinds}\nX-KDE-ServiceTypes=KonqPopupMenu/Plugin\nActions={action};\nX-KDE-Priority=TopLevel\n\n[Desktop Action {action}]\nName={name}\nIcon=teleshelf\nExec=\"{exe}\" {with}%F\n");
+        if std::fs::read_to_string(&p).is_ok_and(|was| was == s) {
+            continue;
+        }
+        let _ = std::fs::create_dir_all(dir);
+        // Dolphin only trusts those that may be run.
+        if std::fs::write(&p, s).is_ok() {
+            let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755));
+        }
     }
 }
 
@@ -294,5 +333,18 @@ mod store {
             i.delete().await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    #[test]
+    fn the_menu_comes_and_goes() {
+        let d = crate::test_dir();
+        super::write_menu(d.path(), "/opt/my apps/teleshelf".as_ref(), true);
+        let s = std::fs::read_to_string(d.path().join("back-up-with-teleshelf.desktop")).unwrap();
+        assert!(s.contains("Exec=\"/opt/my apps/teleshelf\" --backup %F") && s.contains("MimeType=inode/directory;\n"), "{s}");
+        super::write_menu(d.path(), "/opt/my apps/teleshelf".as_ref(), false);
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
     }
 }

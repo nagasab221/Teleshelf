@@ -79,7 +79,7 @@ impl Engine {
     fn add_one(&self, parent: Id, path: &Path, n: &mut Added) -> Option<()> {
         let name = path.file_name()?.to_string_lossy().into_owned();
         // Our own folder can't go into itself.
-        if path.starts_with(&self.dir) {
+        if path.starts_with(&self.dir) || path.is_dir() && backup::shown().iter().any(|m| path.starts_with(m)) {
             return None;
         }
         let m = std::fs::metadata(path).ok()?;
@@ -217,6 +217,7 @@ impl Engine {
         }
         st.index.edit(id, false, |i| i.modified = stamp.millis());
         st.set_here(id, |h| h.pending = Some(Pending { content, source, going: None, ..p }));
+        self.backups.restamp(id, stamp);
     }
 
     fn pending(&self, id: Id) -> Result<Pending, Stop> {

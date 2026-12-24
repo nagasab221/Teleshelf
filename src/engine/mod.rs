@@ -1,6 +1,7 @@
 //! Everything a shelf does, without a window: what's changed, what goes up,
 //! what comes down.
 
+mod backup;
 mod down;
 mod list;
 #[cfg(test)]
@@ -12,6 +13,7 @@ pub use down::{Get, GetKind, ReadError};
 pub use list::{Fit, Restore, fits};
 pub use work::Work;
 
+pub use backup::Backup;
 use crate::cache::Cache;
 use crate::crypto::{Key, RecoveryKey};
 use crate::index::Index;
@@ -219,6 +221,7 @@ impl Default for Limits {
 }
 
 pub struct Engine {
+    backups: backup::Backups,
     pub remote: Remote,
     pub channel: i64,
     list_key: Key,
@@ -328,7 +331,9 @@ impl Engine {
         st.batch = st.index.meta("batch").unwrap_or_else(|| st.guess_batch());
         st.next_get = st.gets.iter().map(|g| g.no).max().unwrap_or(0) + 1;
         st.index.shared_changes = st.index.meta::<bool>("unpublished").unwrap_or(false) as u64;
+        let backups = backup::Backups::open(dir)?;
         let e = Arc::new_cyclic(|me| Engine {
+            backups,
             remote,
             channel,
             list_key: key.list_key(),
@@ -380,6 +385,10 @@ impl Engine {
         {
             let e = e.clone();
             tasks.push(self.rt.spawn(async move { e.run_lists().await }).abort_handle());
+        }
+        {
+            let e = e.clone();
+            tasks.push(self.rt.spawn(async move { e.run_backups().await }).abort_handle());
         }
         for lane in 0..up::LANES {
             let e = e.clone();

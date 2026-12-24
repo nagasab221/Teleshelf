@@ -91,6 +91,7 @@ pub struct Setup {
     copied: bool,
     folder: PathBuf,
     folder_on: bool,
+    menu: bool,
     look: Look,
     pub light: bool,
     cache: String,
@@ -153,7 +154,7 @@ impl Setup {
     pub fn new(set: &Settings) -> Setup {
         // To look at a page without all that comes before it.
         #[cfg(debug_assertions)]
-        let page = if std::env::var_os("TELESHELF_LOOK_PAGE").is_some() { Page::Look } else { Page::Hello };
+        let page = if std::env::var_os("TELESHELF_LOOK_PAGE").is_some_and(|p| p == "pc") { Page::Pc } else if std::env::var_os("TELESHELF_LOOK_PAGE").is_some() { Page::Look } else { Page::Hello };
         #[cfg(not(debug_assertions))]
         let page = Page::Hello;
         Setup {
@@ -176,6 +177,7 @@ impl Setup {
             copied: false,
             folder: set.folder.clone(),
             folder_on: set.folder_on,
+            menu: set.menu,
             look: set.look,
             light: set.light,
             cache: format!("{}", set.limits.cache / 1_000_000_000),
@@ -506,6 +508,7 @@ impl Setup {
         set.bot = tg.me.lock().clone();
         set.folder = self.folder.clone();
         set.folder_on = self.folder_on;
+        set.menu = self.menu;
         set.look = self.look;
         set.light = self.light;
         set.tray = self.tray;
@@ -1004,6 +1007,9 @@ impl Setup {
                         }
                         rule(f);
                     }
+                    let y = line(f, "Right-click menu in Dolphin", "Adds \"Back up this folder\", which keeps a folder on the shelf and sends what changes in it, and \"Send to Teleshelf\" for single files.", 60.0);
+                    switch_at(f.ui, &t, pos2(right, y), "Right-click menu in Dolphin", &mut self.menu);
+                    rule(f);
                     let free = crate::engine::free_at(&self.folder).map(|n| format!(" {} are free now.", super::show::size(n))).unwrap_or_default();
                     let y = line(f, "Room for opened files", &format!("What you open stays here until this is full, then the oldest make way. They're still in the channel.{free}"), 130.0);
                     let unit = text(f.ui.painter(), pos2(right, y), Align2::RIGHT_CENTER, "GB", 13.0, W::N, t.sub, 30.0);

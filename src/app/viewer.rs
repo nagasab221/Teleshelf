@@ -5,20 +5,39 @@ use super::pictures::{Pictures, unpack};
 use super::theme::*;
 use super::widgets::*;
 use super::{App, Msg, show};
+use crate::crypto::BLOCK_PLAIN;
 use crate::engine::Engine;
 use crate::media::{Kind as Sort, kind};
 use crate::model::Id;
 use eframe::egui::{self, Align2, Color32, Id as EId, Key, Modifiers, Rect, Sense, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
 pub struct Viewer {
     ids: Vec<Id>,
     at: usize,
     full: Vec<(Id, Option<TextureHandle>)>,
-    asked: Vec<Id>,
+    asked: Vec<Load>,
     zoom: f32,
     off: Vec2,
+}
+
+/// A picture on its way. It stops when nobody waits for it any more, so that
+/// the whole line is there for the one that's looked at.
+struct Load {
+    id: Id,
+    size: u64,
+    got: Arc<AtomicU64>,
+    /// How many pieces at a time.
+    wide: Arc<AtomicU64>,
+    task: tokio::task::AbortHandle,
+}
+
+impl Drop for Load {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 /// The largest side a picture is shown with.
@@ -31,7 +50,7 @@ impl Viewer {
     }
 
     pub fn got(&mut self, ctx: &egui::Context, id: Id, img: Option<egui::ColorImage>) {
-        self.asked.retain(|a| *a != id);
+        self.asked.retain(|a| a.id != id);
         let tex = img.map(|i| ctx.load_texture("picture", i, TextureOptions::LINEAR));
         self.full.push((id, tex));
         // A few are kept, for going back and forth.
@@ -40,27 +59,51 @@ impl Viewer {
         }
     }
 
-    fn ask(&mut self, app: &App, e: &Arc<Engine>, id: Id) {
-        if self.asked.contains(&id) || self.full.iter().any(|f| f.0 == id) || self.asked.len() > 3 {
+    fn asks(&self, id: Id) -> bool {
+        self.asked.iter().any(|a| a.id == id)
+    }
+
+    /// What's asked for arrives even if it's no longer wanted, so only few
+    /// pieces are at once, and fewer for a picture that's only next in line.
+    fn ask(&mut self, app: &App, e: &Arc<Engine>, id: Id, wide: u64) {
+        if let Some(a) = self.asked.iter().find(|a| a.id == id) {
+            a.wide.store(wide, Relaxed);
+        }
+        if self.asks(id) || self.full.iter().any(|f| f.0 == id) {
             return;
         }
         let Some((name, size)) = e.look(|ix| ix.get(id).map(|i| i.name.clone())).map(|n| (n, e.size(id))) else { return };
         if kind(&name) != Sort::Picture || size > 300 << 20 {
             return;
         }
-        self.asked.push(id);
-        let (e, post) = (e.clone(), app.post.clone());
-        app.rt.spawn(async move {
-            let mut b = Vec::with_capacity(size as usize);
-            while (b.len() as u64) < size {
-                match e.read(id, b.len() as u64, 4 << 20, Duration::from_secs(60)).await {
-                    Ok(p) if !p.is_empty() => b.extend(p),
+        let (got, wide) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(wide)));
+        let (e, post, sum, most) = (e.clone(), app.post.clone(), got.clone(), wide.clone());
+        let task = app.rt.spawn(async move {
+            // Piece by piece, to tell how far it is.
+            let piece = BLOCK_PLAIN as u64;
+            let mut set = tokio::task::JoinSet::new();
+            let mut left = (0..size).step_by(BLOCK_PLAIN);
+            let mut b = vec![0; size as usize];
+            loop {
+                while (set.len() as u64) < most.load(Relaxed)
+                    && let Some(at) = left.next()
+                {
+                    let e = e.clone();
+                    set.spawn(async move { (at, e.read(id, at, piece as usize, Duration::from_secs(60)).await) });
+                }
+                let Some(r) = set.join_next().await else { break };
+                match r {
+                    Ok((at, Ok(p))) if p.len() as u64 == piece.min(size - at) => {
+                        b[at as usize..at as usize + p.len()].copy_from_slice(&p);
+                        sum.fetch_add(p.len() as u64, Relaxed);
+                    }
                     _ => return post.send(Msg::Viewed(id, None)),
                 }
             }
             let img = tokio::task::spawn_blocking(move || unpack(&b, MOST).or_else(|| other(&b))).await.ok().flatten();
             post.send(Msg::Viewed(id, img));
         });
+        self.asked.push(Load { id, size, got, wide, task: task.abort_handle() });
     }
 
     fn turn(&mut self, by: i64) {
@@ -81,13 +124,16 @@ impl Viewer {
         let id = self.ids[self.at];
         let Some((item, c)) = e.look(|ix| ix.get(id).cloned()).and_then(|i| Some((i, e.content(id)?))) else { return false };
         let video = kind(&item.name) == Sort::Video;
-        self.ask(app, e, id);
+        if !self.full.iter().any(|f| f.0 == id) {
+            self.asked.retain(|a| a.id == id);
+        }
+        self.ask(app, e, id, 5);
         // The next ones, before they're wanted.
         for n in [self.at + 1, self.at.wrapping_sub(1)] {
             if let Some(i) = self.ids.get(n).copied()
-                && !self.asked.contains(&id)
+                && !self.asks(id)
             {
-                self.ask(app, e, i);
+                self.ask(app, e, i, 2);
             }
         }
 
@@ -130,10 +176,22 @@ impl Viewer {
             }
         }
         if !video && big.is_none() {
-            let s = "Loading the full picture…";
+            let far = self.asked.iter().find(|a| a.id == id).map(|a| (a.got.load(Relaxed), a.size));
+            let s = match far {
+                Some((n, all)) if n >= all => "Opening the full picture…".to_string(),
+                Some((n, all)) => format!("Loading the full picture, {}", show::part_of(n, all)),
+                None => "Loading the full picture…".to_string(),
+            };
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+            let s = s.as_str();
             let g = line(ui.painter(), s, 12.5, W::N, t.ink, 300.0);
             let b = Rect::from_center_size(pos2(full.center().x, full.bottom() - 34.0), g.size() + vec2(24.0, 12.0));
             ui.painter().rect_filled(b, 14.0, Color32::from_black_alpha(170));
+            if let Some((n, all)) = far {
+                let bar = Rect::from_min_size(pos2(b.left() + 12.0, b.bottom() + 4.0), vec2(b.width() - 24.0, 3.0));
+                ui.painter().rect_filled(bar, 1.5, Color32::from_black_alpha(170));
+                ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * n as f32 / all.max(1) as f32, 3.0)), 1.5, t.button);
+            }
             text(ui.painter(), b.center(), Align2::CENTER_CENTER, s, 12.5, W::N, t.ink, 300.0);
         }
         if matches!(big, Some(None)) {

@@ -169,7 +169,7 @@ impl Engine {
         };
         let Ok(blob) = self.cache.get(c.sid, c.size) else { return };
         for b in block..(block + count).min(c.block_count()) {
-            if blob.has(b) || self.asking.lock().contains_key(&(c.sid, b)) {
+            if blob.has(b) || self.asking.lock().get(&(c.sid, b)).is_some_and(|t| Arc::strong_count(t) > 1) {
                 continue;
             }
             let (e, c, blob) = (self.arc(), c.clone(), blob.clone());

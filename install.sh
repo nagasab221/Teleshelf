@@ -8,7 +8,7 @@ bin="$HOME/.local/bin/teleshelf"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 config="${XDG_CONFIG_HOME:-$HOME/.config}"
 app="$data/applications/teleshelf.desktop"
-menu="$data/kio/servicemenus/send-to-teleshelf.desktop"
+menus="$data/kio/servicemenus"
 icons="$data/icons/hicolor"
 
 stop() {
@@ -21,7 +21,7 @@ stop() {
 
 if [ "${1:-}" = "--remove" ]; then
     stop
-    rm -f "$bin" "$app" "$menu" "$icons/256x256/apps/teleshelf.png" "$icons/scalable/apps/teleshelf.svg" "$config/autostart/teleshelf.desktop"
+    rm -f "$bin" "$app" "$menus/send-to-teleshelf.desktop" "$menus/back-up-with-teleshelf.desktop" "$icons/256x256/apps/teleshelf.png" "$icons/scalable/apps/teleshelf.svg" "$config/autostart/teleshelf.desktop"
     # The empty folder the shelf was shown in. It's read-only on purpose.
     at=$(sed -n 's/^ *"folder": "\(.*\)",*$/\1/p' "$config/teleshelf/settings.json" 2>/dev/null || true)
     if [ -n "$at" ] && [ -d "$at" ] && ! mountpoint -q "$at"; then
@@ -43,11 +43,9 @@ else
 fi
 
 stop
-mkdir -p "$(dirname "$bin")" "$(dirname "$app")" "$(dirname "$menu")" "$icons/256x256/apps" "$icons/scalable/apps"
+mkdir -p "$(dirname "$bin")" "$(dirname "$app")" "$icons/256x256/apps" "$icons/scalable/apps"
 install -m 755 "$new" "$bin.new" && mv "$bin.new" "$bin"
 sed "s|@BIN@|$bin|" packaging/teleshelf.desktop > "$app"
-sed "s|@BIN@|$bin|" packaging/send-to-teleshelf.desktop > "$menu"
-chmod 755 "$menu"
 install -m 644 assets/teleshelf-256.png "$icons/256x256/apps/teleshelf.png"
 install -m 644 assets/teleshelf.svg "$icons/scalable/apps/teleshelf.svg"
 command -v update-desktop-database >/dev/null && update-desktop-database -q "$(dirname "$app")" || true

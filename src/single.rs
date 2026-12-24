@@ -10,6 +10,8 @@ pub enum Wish {
     Show,
     /// Files and folders to put on the shelf.
     Add(Vec<PathBuf>),
+    /// Folders to keep on the shelf.
+    Backup(Vec<PathBuf>),
     Quit,
 }
 
@@ -32,8 +34,9 @@ pub fn claim(tag: &str, wish: &Wish) -> Option<Door> {
             Wish::Show => b"show".to_vec(),
             Wish::Quit => b"quit".to_vec(),
             Wish::Add(_) => b"add".to_vec(),
+            Wish::Backup(_) => b"backup".to_vec(),
         };
-        if let Wish::Add(all) = wish {
+        if let Wish::Add(all) | Wish::Backup(all) = wish {
             for p in all {
                 b.push(0);
                 b.extend(p.as_os_str().as_bytes());
@@ -59,8 +62,11 @@ impl Door {
                 let mut b = vec![];
                 let _ = s.read_to_end(&mut b);
                 let mut parts = b.split(|b| *b == 0);
-                match parts.next() {
-                    Some(b"add") => got(Wish::Add(parts.map(|p| PathBuf::from(std::ffi::OsStr::from_bytes(p))).collect())),
+                let word = parts.next();
+                let paths = parts.map(|p| PathBuf::from(std::ffi::OsStr::from_bytes(p))).collect();
+                match word {
+                    Some(b"add") => got(Wish::Add(paths)),
+                    Some(b"backup") => got(Wish::Backup(paths)),
                     Some(b"quit") => got(Wish::Quit),
                     Some(b"show") => got(Wish::Show),
                     _ => {}
