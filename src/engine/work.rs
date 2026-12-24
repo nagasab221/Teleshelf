@@ -4,7 +4,7 @@
 use super::*;
 use std::fs::File;
 use std::io;
-use std::os::unix::fs::FileExt;
+use crate::os::FileExt;
 
 pub struct Work {
     file: File,

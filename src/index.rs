@@ -4,8 +4,11 @@
 use crate::model::{Id, Item, clean_name, now};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
+use crate::os::windows_name;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// How long other computers have to hear that something is gone.
 const REMEMBER_DEAD: i64 = 120 * 24 * 3600 * 1000;
@@ -15,12 +18,52 @@ pub struct Index {
     items: HashMap<Id, Item>,
     /// What each folder shows, by name. Without the trash.
     kids: HashMap<Id, BTreeMap<String, Id>>,
+    /// The same for Windows, where it's needed.
+    folds: HashMap<Id, Folds>,
     trash: BTreeSet<(i64, Id)>,
     /// Counts every change.
     pub changes: u64,
     /// Counts changes that the copy in the channel should have.
     pub shared_changes: u64,
     spots: HashMap<Id, (f64, f64)>,
+}
+
+/// To Windows, `a.txt` and `A.TXT` are one name, and some can't be at all. So
+/// each folder is also kept the way Windows sees it.
+#[derive(Default)]
+struct Folds {
+    of: HashMap<String, Vec<Id>>,
+    /// How many can't be shown under their own name.
+    odd: usize,
+    /// All names shown, if some are odd: made when needed, and good until the
+    /// list changes.
+    made: RefCell<Option<(u64, Arc<Vec<(String, Id)>>)>>,
+    /// Those that got a number. They keep it for as long as they're there,
+    /// also once the other one is gone: whoever listed them asks for them by
+    /// that name.
+    given: RefCell<HashMap<Id, String>>,
+}
+
+impl Folds {
+    /// Whether all are shown under their own names.
+    fn is_plain(&self) -> bool {
+        self.odd == 0 && self.given.borrow().is_empty()
+    }
+}
+
+const FOLDS: bool = cfg!(any(windows, test));
+
+/// The same for all names that are one name to Windows.
+fn fold(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            let mut u = c.to_uppercase();
+            match (u.next(), u.next()) {
+                (Some(u), None) => u,
+                _ => c,
+            }
+        })
+        .collect()
 }
 
 fn read<T: DeserializeOwned>(b: &[u8]) -> Option<T> {
@@ -34,8 +77,7 @@ fn write<T: Serialize>(v: &T) -> Vec<u8> {
 pub type Seen = (u64, i64, i64);
 
 fn place(b: Vec<u8>) -> PathBuf {
-    use std::os::unix::ffi::OsStringExt;
-    PathBuf::from(std::ffi::OsString::from_vec(b))
+    crate::os::path_of(b)
 }
 
 impl Index {
@@ -69,7 +111,7 @@ impl Index {
             }
             m
         };
-        let mut ix = Index { db, items: HashMap::new(), kids: HashMap::new(), trash: BTreeSet::new(), changes: 1, shared_changes: 0, spots: HashMap::new() };
+        let mut ix = Index { db, items: HashMap::new(), kids: HashMap::new(), folds: HashMap::new(), trash: BTreeSet::new(), changes: 1, shared_changes: 0, spots: HashMap::new() };
         ix.spots = ix.read_spots();
         for (_, i) in items {
             ix.place(i);
@@ -110,8 +152,7 @@ impl Index {
         rows.flatten().collect()
     }
     pub fn set_origin(&self, sid: Id, path: &Path, s: Seen) {
-        use std::os::unix::ffi::OsStrExt;
-        self.run(self.db.execute("INSERT OR REPLACE INTO origins VALUES(?,?,?,?,?)", params![sid.0, path.as_os_str().as_bytes(), s.0 as i64, s.1, s.2]));
+        self.run(self.db.execute("INSERT OR REPLACE INTO origins VALUES(?,?,?,?,?)", params![sid.0, crate::os::bytes_of(path), s.0 as i64, s.1, s.2]));
     }
     pub fn drop_origin(&self, sid: Id) {
         self.run(self.db.execute("DELETE FROM origins WHERE sid=?", [sid.0]));
@@ -241,6 +282,112 @@ impl Index {
         (2..).map(|n| format!("{stem} ({n}){end}")).find(|n| !taken(n)).expect("there are enough numbers")
     }
 
+    // ---- the way Windows sees it ----
+
+    fn fold_in(&mut self, i: &Item) {
+        if FOLDS {
+            let n = windows_name(&i.name);
+            let f = self.folds.entry(i.parent).or_default();
+            let l = f.of.entry(fold(&n)).or_default();
+            f.odd += (n != i.name) as usize + !l.is_empty() as usize;
+            l.push(i.id);
+        }
+    }
+    fn unfold(&mut self, i: &Item) {
+        if FOLDS && let Some(f) = self.folds.get_mut(&i.parent) {
+            let n = windows_name(&i.name);
+            let key = fold(&n);
+            let Some(l) = f.of.get_mut(&key) else { return };
+            l.retain(|id| *id != i.id);
+            f.given.borrow_mut().remove(&i.id);
+            f.odd -= (n != i.name) as usize + !l.is_empty() as usize;
+            if l.is_empty() {
+                f.of.remove(&key);
+            }
+        }
+    }
+
+    /// What a folder shows on Windows, always in the same order.
+    pub fn windows_names(&self, parent: Id) -> Arc<Vec<(String, Id)>> {
+        let Some(f) = self.folds.get(&parent) else { return Default::default() };
+        if let Some((at, l)) = &*f.made.borrow()
+            && *at == self.changes
+        {
+            return l.clone();
+        }
+        let mut all: Vec<&Item> = self.children(parent).collect();
+        let mut l: Vec<(String, Id)> = vec![];
+        if f.is_plain() {
+            l.extend(all.into_iter().map(|i| (i.name.clone(), i.id)));
+        } else {
+            let mut given = f.given.borrow_mut();
+            let mut taken: std::collections::HashSet<String> = given.values().map(|n| fold(n)).collect();
+            // Those that can keep their name come first, and of two that are
+            // one to Windows, the older one.
+            all.sort_by_key(|i| (i.added, i.id));
+            all.retain(|i| {
+                let keeps = given.contains_key(&i.id) || windows_name(&i.name) == i.name && taken.insert(fold(&i.name));
+                if keeps {
+                    l.push((given.get(&i.id).unwrap_or(&i.name).clone(), i.id));
+                }
+                !keeps
+            });
+            for i in all {
+                let mut n = windows_name(&i.name).into_owned();
+                if !taken.insert(fold(&n)) {
+                    let (stem, end) = match n.rfind('.') {
+                        Some(at) if at > 0 && !i.is_dir() && n.len() - at <= 12 => n.split_at(at),
+                        _ => (&n[..], ""),
+                    };
+                    // Long ones have to make room for the number.
+                    let mut stem = stem.to_string();
+                    while stem.encode_utf16().count() + end.encode_utf16().count() > 244 {
+                        stem.pop();
+                    }
+                    n = (2..).map(|k| format!("{stem} ({k}){end}")).find(|n| !taken.contains(&fold(n))).expect("there are enough numbers");
+                    taken.insert(fold(&n));
+                    given.insert(i.id, n.clone());
+                }
+                l.push((n, i.id));
+            }
+        }
+        l.sort();
+        let l = Arc::new(l);
+        *f.made.borrow_mut() = Some((self.changes, l.clone()));
+        l
+    }
+
+    /// What goes by this name there.
+    pub fn windows_child(&self, parent: Id, name: &str) -> Option<Id> {
+        let f = self.folds.get(&parent)?;
+        let key = fold(name);
+        if f.is_plain() {
+            return f.of.get(&key)?.first().copied();
+        }
+        self.windows_names(parent).iter().find(|(n, _)| fold(n) == key).map(|x| x.1)
+    }
+
+    /// What an item is called there.
+    pub fn windows_name(&self, id: Id) -> Option<String> {
+        let i = self.get(id)?;
+        if self.folds.get(&i.parent)?.is_plain() {
+            return Some(i.name.clone());
+        }
+        self.windows_names(i.parent).iter().find(|x| x.1 == id).map(|x| x.0.clone())
+    }
+
+    /// From the top of the shelf.
+    pub fn windows_path(&self, id: Id) -> PathBuf {
+        self.chain(id).iter().filter_map(|i| self.windows_name(i.id)).collect()
+    }
+    pub fn windows_find(&self, path: &Path) -> Option<Id> {
+        path.components().try_fold(Id::ROOT, |at, c| match c {
+            std::path::Component::Normal(n) => self.windows_child(at, n.to_str()?),
+            std::path::Component::RootDir | std::path::Component::CurDir => Some(at),
+            _ => None,
+        })
+    }
+
     // ---- changing ----
 
     fn unplace(&mut self, id: Id) -> Option<Item> {
@@ -249,6 +396,7 @@ impl Index {
             && k.get(&i.name) == Some(&id)
         {
             k.remove(&i.name);
+            self.unfold(&i);
         }
         self.trash.remove(&(i.trashed, id));
         Some(i)
@@ -260,6 +408,7 @@ impl Index {
         if !i.dead && i.trashed == 0 {
             i.name = self.free_name(i.parent, &i.name, Some(id));
             self.kids.entry(i.parent).or_default().insert(i.name.clone(), id);
+            self.fold_in(&i);
         } else if !i.dead {
             self.trash.insert((i.trashed, id));
         }
@@ -302,6 +451,7 @@ impl Index {
         self.set_spot(id, None);
         self.unplace(id);
         self.kids.remove(&id);
+        self.folds.remove(&id);
         self.changes += 1;
         self.run(self.db.execute("DELETE FROM items WHERE id=?", [id.0]));
     }
@@ -430,6 +580,44 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On every system, so that a shelf looks the same wherever it's made.
+    #[test]
+    fn windows_finds_every_file_under_one_name() {
+        let d = crate::test_dir();
+        let mut ix = Index::open(&d.path().join("a.db")).unwrap();
+        let put = |ix: &mut Index, name: &str| {
+            let mut i = ix.new_item(Id::ROOT, "x", Some(crate::model::Content::new(0, 3)));
+            i.name = name.into();
+            i.added = ix.changes as i64;
+            ix.put(i, true)
+        };
+        let names = |ix: &Index| ix.windows_names(Id::ROOT).iter().map(|x| x.0.clone()).collect::<Vec<_>>();
+        let a = put(&mut ix, "Notes.txt");
+        assert_eq!((names(&ix), ix.windows_child(Id::ROOT, "NOTES.TXT")), (vec!["Notes.txt".to_string()], Some(a)));
+        let b = put(&mut ix, "notes.txt");
+        let c = put(&mut ix, "a:b");
+        let e = put(&mut ix, "a_b");
+        let g = put(&mut ix, "notes (2).txt");
+        // Whoever can keep the true name does.
+        assert_eq!(names(&ix), ["Notes.txt", "a_b", "a_b (2)", "notes (2).txt", "notes (3).txt"]);
+        for (id, name) in [(a, "Notes.txt"), (b, "notes (3).txt"), (c, "a_b (2)"), (e, "a_b"), (g, "notes (2).txt")] {
+            assert_eq!((ix.windows_name(id).as_deref(), ix.windows_child(Id::ROOT, &name.to_uppercase())), (Some(name), Some(id)));
+            assert_eq!(ix.windows_find(&ix.windows_path(id)), Some(id));
+        }
+        // One goes: the others keep the names they were seen by.
+        ix.edit(a, true, |i| i.trashed = 5);
+        assert_eq!(ix.windows_child(Id::ROOT, "notes (3).txt"), Some(b));
+        assert_eq!(ix.windows_child(Id::ROOT, "Notes.txt"), None);
+        ix.edit(b, true, |i| i.name = "other".into());
+        ix.forget(c);
+        assert_eq!(names(&ix), ["a_b", "notes (2).txt", "other"]);
+        assert!(ix.folds[&Id::ROOT].is_plain());
+        // Nothing with a path in it, whatever it's called.
+        put(&mut ix, "..\\..\\x");
+        assert_eq!(ix.windows_child(Id::ROOT, "..\\..\\x"), None);
+        assert!(ix.windows_child(Id::ROOT, ".._.._x").is_some());
+    }
     use crate::model::{Content, PART_BLOCKS, Part};
 
     fn index() -> (tempfile::TempDir, Index) {

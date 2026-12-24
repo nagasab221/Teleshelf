@@ -2,11 +2,11 @@
 
 use crate::crypto::BLOCK_PLAIN;
 use crate::model::Id;
+use crate::os::{self, FileExt};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io;
-use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -68,7 +68,6 @@ impl Blob {
     /// Lets go of up to `bytes` of pieces, those farthest from where it's
     /// being read. For files larger than the cache may be.
     pub fn shrink(&self, mut bytes: u64) -> u64 {
-        use std::os::fd::AsRawFd;
         let blocks = Blob::blocks(self.size);
         let at = self.at.load(std::sync::atomic::Ordering::Relaxed);
         let mut h = self.have.lock();
@@ -90,10 +89,11 @@ impl Blob {
         if h.left == 0 || self.save(&mut h).is_err() {
             return 0;
         }
-        for &n in &gone {
-            let (from, len) = ((n * BLOCK_PLAIN as u64) as i64, BLOCK_PLAIN as i64);
-            // Punching at odd places only frees whole pages in between.
-            unsafe { libc::fallocate(self.file.as_raw_fd(), libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE, from, len) };
+        // Punching at odd places only frees whole pages in between, and on
+        // Windows those are large. So what lies together goes together.
+        gone.sort_unstable();
+        for run in gone.chunk_by(|a, b| a + 1 == *b) {
+            os::punch(&self.file, run[0] * BLOCK_PLAIN as u64, run.len() as u64 * BLOCK_PLAIN as u64);
         }
         gone.len() as u64 * BLOCK_PLAIN as u64
     }
@@ -181,6 +181,7 @@ impl Cache {
         }
         let file = File::options().read(true).write(true).create(true).truncate(false).open(&path)?;
         if new {
+            os::make_sparse(&file);
             file.set_len(size)?;
         } else if file.metadata()?.len() != size {
             // Not what it should be: start over.
@@ -233,7 +234,9 @@ impl Cache {
             .filter_map(|e| {
                 let sid = Id::from_hex(&e.file_name().into_string().ok()?)?;
                 let m = e.metadata().ok()?;
-                Some((Kept { sid, used: m.atime() as u64 }, m.blocks() * 512))
+                // What was written just now may not be counted by the disk yet.
+                let held = self.open.lock().get(&sid).map_or(0, |b| b.held());
+                Some((Kept { sid, used: os::used(&m) }, os::room(&e.path(), &m).max(held)))
             })
             .collect()
     }

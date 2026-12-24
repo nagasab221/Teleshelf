@@ -4,8 +4,8 @@
 
 use super::*;
 use rusqlite::{Connection, params};
+use crate::os::{self, bytes_of, path_of};
 use std::ffi::OsStr;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 /// How often the folders are gone through, at most, and asked whether it's
 /// their time.
@@ -100,7 +100,7 @@ impl Backups {
         )?;
         let all = db
             .prepare("SELECT r.path, r.folder, (SELECT count(*) FROM files WHERE root=r.path), coalesce(p.pace, 0), coalesce(p.last, 0) FROM roots r LEFT JOIN paces p ON p.path=r.path ORDER BY r.rowid")?
-            .query_map([], |r| Ok(Backup { path: PathBuf::from(std::ffi::OsString::from_vec(r.get(0)?)), folder: Id(r.get(1)?), files: r.get::<_, i64>(2)? as u64, pace: Pace::ALL.get(r.get::<_, i64>(3)? as usize).map_or(Pace::Always, |p| p.0), last: r.get(4)?, ..Default::default() }))?
+            .query_map([], |r| Ok(Backup { path: path_of(r.get(0)?), folder: Id(r.get(1)?), files: r.get::<_, i64>(2)? as u64, pace: Pace::ALL.get(r.get::<_, i64>(3)? as usize).map_or(Pace::Always, |p| p.0), last: r.get(4)?, ..Default::default() }))?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Backups { db: Mutex::new(db), all: Mutex::new(all), go: Notify::new(), turn: Default::default() })
     }
@@ -108,8 +108,8 @@ impl Backups {
     fn known(&self, root: &Path) -> rusqlite::Result<HashMap<PathBuf, Known>> {
         let db = self.db.lock();
         let mut q = db.prepare_cached("SELECT rel, size, mtime, nanos, id FROM files WHERE root=?")?;
-        let r = q.query_map([root.as_os_str().as_bytes()], |r| {
-            Ok((PathBuf::from(std::ffi::OsString::from_vec(r.get(0)?)), (Stamp { size: r.get::<_, i64>(1)? as u64, mtime: r.get(2)?, nanos: r.get(3)? }, Id(r.get(4)?))))
+        let r = q.query_map([bytes_of(root)], |r| {
+            Ok((path_of(r.get(0)?), (Stamp { size: r.get::<_, i64>(1)? as u64, mtime: r.get(2)?, nanos: r.get(3)? }, Id(r.get(4)?))))
         })?;
         r.collect()
     }
@@ -118,7 +118,7 @@ impl Backups {
         let mut db = self.db.lock();
         let t = db.transaction()?;
         for (rel, (s, id)) in seen {
-            t.prepare_cached("INSERT OR REPLACE INTO files VALUES(?,?,?,?,?,?)")?.execute(params![root.as_os_str().as_bytes(), rel.as_os_str().as_bytes(), s.size as i64, s.mtime, s.nanos, id.0])?;
+            t.prepare_cached("INSERT OR REPLACE INTO files VALUES(?,?,?,?,?,?)")?.execute(params![bytes_of(root), bytes_of(rel), s.size as i64, s.mtime, s.nanos, id.0])?;
         }
         t.commit()
     }
@@ -129,7 +129,7 @@ impl Backups {
     }
 
     fn keep_pace(&self, path: &Path, pace: Pace, last: i64) {
-        let _ = self.db.lock().execute("INSERT OR REPLACE INTO paces VALUES(?,?,?)", params![path.as_os_str().as_bytes(), pace as i64, last]);
+        let _ = self.db.lock().execute("INSERT OR REPLACE INTO paces VALUES(?,?,?)", params![bytes_of(path), pace as i64, last]);
     }
 
     fn set(&self, path: &Path, f: impl FnOnce(&mut Backup)) {
@@ -139,11 +139,7 @@ impl Backups {
     }
 }
 
-/// Where our own folder is shown. What's in there is on the shelf already.
-pub(super) fn shown() -> Vec<PathBuf> {
-    let s = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
-    s.lines().filter(|l| l.contains(" fuse.teleshelf ")).filter_map(|l| l.split(' ').nth(1)).map(|p| PathBuf::from(p.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\"))).collect()
-}
+pub(super) use crate::mount::shown;
 
 /// Downloads that aren't finished, and the like.
 fn passing(name: &OsStr) -> bool {
@@ -165,12 +161,12 @@ impl Engine {
     /// copy of it, or else with one of its name at the top. The error is for
     /// the person.
     pub fn add_backup(&self, path: &Path, with: Option<Id>) -> Result<(), String> {
-        let path = std::fs::canonicalize(path).map_err(|e| format!("{}: {}", path.display(), up::plain(&e)))?;
+        let path = os::real(path).map_err(|e| format!("{}: {}", path.display(), up::plain(&e)))?;
         if !path.is_dir() {
             return Err(format!("{} isn't a folder.", path.display()));
         }
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        if path.parent().is_none() || home.as_deref().is_some_and(|h| h.starts_with(&path)) {
+        let home = os::home();
+        if path.parent().is_none() || home.starts_with(&path) {
             return Err("That's too much to keep synced: it has the caches and settings of every program in it. Choose the folders that matter, one by one.".into());
         }
         if path.starts_with(&self.dir) || shown().iter().any(|m| path.starts_with(m)) {
@@ -203,7 +199,7 @@ impl Engine {
                     }
                 }
             };
-            self.backups.db.lock().execute("INSERT OR REPLACE INTO roots VALUES(?,?)", params![path.as_os_str().as_bytes(), folder.0]).map_err(|e| e.to_string())?;
+            self.backups.db.lock().execute("INSERT OR REPLACE INTO roots VALUES(?,?)", params![bytes_of(&path), folder.0]).map_err(|e| e.to_string())?;
             all.push(Backup { path, folder, ..Default::default() });
         }
         self.backups.go.notify_one();
@@ -242,7 +238,7 @@ impl Engine {
     pub fn stop_backup(&self, path: &Path) {
         self.backups.all.lock().retain(|b| b.path != path);
         let db = self.backups.db.lock();
-        let p = path.as_os_str().as_bytes();
+        let p = &bytes_of(path)[..];
         let _ = db.execute("DELETE FROM roots WHERE path=?", [p]).and_then(|_| db.execute("DELETE FROM files WHERE root=?", [p])).and_then(|_| db.execute("DELETE FROM paces WHERE path=?", [p]));
         drop(db);
         self.tell();

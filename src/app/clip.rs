@@ -1,7 +1,9 @@
 //! Files and pictures on the clipboard. egui's own knows text and plain
 //! pictures only; file managers want lists of files.
 
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 
 pub enum Got {
     Files(Vec<PathBuf>),
@@ -10,12 +12,16 @@ pub enum Got {
     Nothing,
 }
 
+#[cfg(unix)]
 const FILES: &str = "text/uri-list";
+#[cfg(unix)]
 /// GNOME's and Xfce's file managers ask for this one.
 const GNOME: &str = "x-special/gnome-copied-files";
+#[cfg(unix)]
 const PICTURES: [(&str, &str); 3] = [("image/png", "png"), ("image/jpeg", "jpg"), ("image/webp", "webp")];
 
 /// The address of a file.
+#[cfg(unix)]
 pub fn address(p: &Path) -> String {
     use std::os::unix::ffi::OsStrExt;
     let mut s = String::from("file://");
@@ -28,8 +34,40 @@ pub fn address(p: &Path) -> String {
     s
 }
 
+/// Puts files there, and what's in the picture if it's one: whoever pastes
+/// takes what suits them. Waits for other programs: not for the window's
+/// thread.
+#[cfg(windows)]
+pub fn put(files: &[PathBuf], picture: Option<Vec<u8>>) -> Result<(), String> {
+    let bad = |e: &dyn std::fmt::Display| format!("It couldn't be copied: {e}");
+    let list: Vec<String> = files.iter().map(|p| p.to_string_lossy().replace('/', "\\")).collect();
+    if let Some(p) = &picture {
+        let i = image::load_from_memory(p).map_err(|e| bad(&e))?.into_rgba8();
+        let c = &mut OTHER.lock();
+        other(c)?.set_image(arboard::ImageData { width: i.width() as usize, height: i.height() as usize, bytes: i.into_raw().into() }).map_err(|e| bad(&e))?;
+    }
+    if list.is_empty() {
+        return Ok(());
+    }
+    // Others look at it as soon as something's there.
+    let mut c = clipboard_win::Clipboard::new_attempts(10);
+    for _ in 0..40 {
+        if c.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        c = clipboard_win::Clipboard::new_attempts(10);
+    }
+    let _open = c.map_err(|e| bad(&e))?;
+    if picture.is_none() {
+        clipboard_win::raw::empty().map_err(|e| bad(&e))?;
+    }
+    clipboard_win::raw::set_file_list_with(&list, clipboard_win::options::NoClear).map_err(|e| bad(&e))
+}
+
 /// Puts files there, and what's in the picture if it's one, as PNG. It waits
 /// for the desktop: not for the window's thread.
+#[cfg(unix)]
 pub fn put(files: &[PathBuf], picture: Option<Vec<u8>>) -> Result<(), String> {
     use wl_clipboard_rs::copy::{MimeSource, MimeType, Options, Source};
     let list: Vec<String> = files.iter().map(|p| address(p)).collect();
@@ -72,6 +110,7 @@ fn other(kept: &mut Option<arboard::Clipboard>) -> Result<&mut arboard::Clipboar
 
 /// What's there. Waits for the program it's from.
 pub fn get() -> Got {
+    #[cfg(unix)]
     if std::env::var_os("WAYLAND_DISPLAY").is_some()
         && let Some(g) = get_wayland()
     {
@@ -89,6 +128,7 @@ pub fn get() -> Got {
 }
 
 /// `None` where this way isn't there.
+#[cfg(unix)]
 fn get_wayland() -> Option<Got> {
     use std::io::Read;
     use wl_clipboard_rs::paste::{ClipboardType, Error, MimeType, Seat, get_contents, get_mime_types};
@@ -143,6 +183,7 @@ pub fn as_png(b: Vec<u8>) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     #[test]
     fn addresses_there_and_back() {
         let p = std::path::PathBuf::from("/a b/100% ع#?.jpg");

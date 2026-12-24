@@ -1,11 +1,9 @@
 //! One Teleshelf at a time: a second start hands its wishes to the first.
 
-use std::io::{Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::time::Duration;
 
+use crate::os::{self, Ear, bytes_of, path_of};
 use parking_lot::Mutex;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -45,7 +43,6 @@ pub fn program() -> Option<PathBuf> {
 
 /// At the very end: starts again if someone asked for that meanwhile.
 pub fn again() {
-    use std::os::unix::process::CommandExt;
     let Some(w) = LATE.lock().take() else { return };
     let Some(exe) = program() else { return };
     let mut c = std::process::Command::new(exe);
@@ -55,64 +52,52 @@ pub fn again() {
         Wish::Add(l) => c.args(l),
         Wish::Backup(l) => c.arg("--backup").args(l),
     };
-    eprintln!("teleshelf: starting again: {}", c.exec());
+    eprintln!("teleshelf: starting again: {}", os::start_again(c));
 }
 
-pub struct Door {
-    listener: UnixListener,
-    path: PathBuf,
-}
-
-fn path(tag: &str) -> PathBuf {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
-    dir.join(format!("teleshelf{tag}.sock"))
-}
+pub struct Door(Ear);
 
 /// The first gets the door; for a later one, the wish is passed on.
 pub fn claim(tag: &str, wish: &Wish) -> Option<Door> {
-    use std::os::unix::ffi::OsStrExt;
-    let path = path(tag);
-    if let Ok(mut s) = UnixStream::connect(&path) {
-        let mut b = match wish {
-            Wish::Show => b"show".to_vec(),
-            Wish::Quit => b"quit".to_vec(),
-            Wish::Add(_) => b"add".to_vec(),
-            Wish::Backup(_) => b"backup".to_vec(),
-        };
-        if let Wish::Add(all) | Wish::Backup(all) = wish {
-            for p in all {
-                b.push(0);
-                b.extend(p.as_os_str().as_bytes());
-            }
-        }
-        if s.write_all(&b).is_ok() {
-            return None;
+    let mut b = match wish {
+        Wish::Show => b"show".to_vec(),
+        Wish::Quit => b"quit".to_vec(),
+        Wish::Add(_) => b"add".to_vec(),
+        Wish::Backup(_) => b"backup".to_vec(),
+    };
+    if let Wish::Add(all) | Wish::Backup(all) = wish {
+        for p in all {
+            b.push(0);
+            b.extend(bytes_of(p));
         }
     }
-    // Nobody answers there any more.
-    let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path).ok()?;
-    Some(Door { listener, path })
+    // Several may start at the same moment: whoever doesn't get the door
+    // tells the one that did.
+    for _ in 0..50 {
+        if os::tell(tag, &b) {
+            return None;
+        }
+        if let Some(e) = Ear::new(tag) {
+            return Some(Door(e));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    None
 }
 
 impl Door {
     pub fn listen(self, got: impl Fn(Wish) + Send + 'static) {
         std::thread::spawn(move || {
-            use std::os::unix::ffi::OsStrExt;
-            for s in self.listener.incoming() {
-                let Ok(mut s) = s else { continue };
-                let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
-                let mut b = vec![];
-                let _ = s.read_to_end(&mut b);
+            self.0.listen(|b| {
                 let mut parts = b.split(|b| *b == 0);
                 let word = parts.next();
-                let paths = parts.map(|p| PathBuf::from(std::ffi::OsStr::from_bytes(p))).collect();
+                let paths = parts.map(|p| path_of(p.to_vec())).collect();
                 let wish = match word {
                     Some(b"add") => Wish::Add(paths),
                     Some(b"backup") => Wish::Backup(paths),
                     Some(b"quit") => Wish::Quit,
                     Some(b"show") => Wish::Show,
-                    _ => continue,
+                    _ => return,
                 };
                 if CLOSING.load(SeqCst) {
                     let mut late = LATE.lock();
@@ -128,13 +113,47 @@ impl Door {
                 } else {
                     got(wish);
                 }
-            }
+            })
         });
     }
 }
 
-impl Drop for Door {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Many files chosen in the file manager start one Teleshelf each, all at
+    /// the same moment.
+    #[test]
+    fn one_gets_the_door_and_hears_all_the_others() {
+        let tag = format!("test-{}", crate::model::Id::new().hex());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut doors = 0;
+        std::thread::scope(|s| {
+            let all: Vec<_> = (0..24).map(|n| (n, s.spawn({ let (tag, tx) = (tag.clone(), tx.clone()); move || {
+                let w = Wish::Add(vec![format!("/a b/ع{n}").into(), format!("/c{n}").into()]);
+                match claim(&tag, &w) {
+                    Some(d) => {
+                        d.listen(move |w| tx.send(w).unwrap());
+                        Some(w)
+                    }
+                    None => None,
+                }
+            }}))).collect();
+            for (_, t) in all {
+                if let Some(w) = t.join().unwrap() {
+                    doors += 1;
+                    tx.send(w).unwrap();
+                }
+            }
+        });
+        assert_eq!(doors, 1);
+        let mut got: Vec<Wish> = (0..24).map(|_| rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap()).collect();
+        got.sort_by_key(|w| format!("{w:?}"));
+        let mut want: Vec<Wish> = (0..24).map(|n| Wish::Add(vec![format!("/a b/ع{n}").into(), format!("/c{n}").into()])).collect();
+        want.sort_by_key(|w| format!("{w:?}"));
+        assert_eq!(got, want);
+        assert!(claim(&tag, &Wish::Show).is_none());
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap(), Wish::Show);
     }
 }

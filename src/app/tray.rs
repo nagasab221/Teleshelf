@@ -3,8 +3,6 @@
 use super::{Msg, Post, show};
 use crate::engine::{Engine, Way};
 use crate::single::Wish;
-use ksni::menu::{MenuItem, StandardItem};
-use ksni::{Handle, TrayMethods};
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -18,61 +16,22 @@ struct Look {
     lock: bool,
 }
 
-struct Icon {
-    post: Post,
-    look: Look,
-}
-
-impl ksni::Tray for Icon {
-    fn id(&self) -> String {
-        "teleshelf".into()
-    }
-    fn title(&self) -> String {
-        "Teleshelf".into()
-    }
-    fn icon_name(&self) -> String {
-        String::new()
-    }
-    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        let b: &[u8] = if self.look.trouble { include_bytes!("../../assets/tray-trouble.png") } else if self.look.busy { include_bytes!("../../assets/tray-busy.png") } else { include_bytes!("../../assets/tray.png") };
-        let Ok(i) = image::load_from_memory(b) else { return vec![] };
-        let i = i.into_rgba8();
-        let (width, height) = (i.width() as i32, i.height() as i32);
-        // Alpha first, as the panel wants it.
-        let data = i.pixels().flat_map(|p| [p[3], p[0], p[1], p[2]]).collect();
-        vec![ksni::Icon { width, height, data }]
-    }
-    fn tool_tip(&self) -> ksni::ToolTip {
-        ksni::ToolTip { title: "Teleshelf".into(), description: self.look.line.clone(), ..Default::default() }
-    }
-    fn activate(&mut self, _: i32, _: i32) {
-        self.post.send(Msg::Wish(Wish::Show));
-    }
-    fn menu(&self) -> Vec<MenuItem<Self>> {
-        let mut all = vec![
-            StandardItem { label: "Open Teleshelf".into(), activate: Box::new(|t: &mut Self| t.post.send(Msg::Wish(Wish::Show))), ..Default::default() }.into(),
-            StandardItem { label: if self.look.line.is_empty() { "Nothing to do".into() } else { self.look.line.clone() }, enabled: false, ..Default::default() }.into(),
-            MenuItem::Separator,
-            StandardItem { label: "Quit".into(), activate: Box::new(|t: &mut Self| t.post.send(Msg::Wish(Wish::Quit))), ..Default::default() }.into(),
-        ];
-        if self.look.lock {
-            all.insert(1, StandardItem { label: "Lock".into(), activate: Box::new(|t: &mut Self| t.post.send(Msg::Lock)), ..Default::default() }.into());
-        }
-        all
+impl Look {
+    fn picture(&self) -> Option<image::RgbaImage> {
+        let b: &[u8] = if self.trouble { include_bytes!("../../assets/tray-trouble.png") } else if self.busy { include_bytes!("../../assets/tray-busy.png") } else { include_bytes!("../../assets/tray.png") };
+        Some(image::load_from_memory(b).ok()?.into_rgba8())
     }
 }
 
 pub struct Tray {
-    handle: Handle<Icon>,
-    rt: tokio::runtime::Handle,
+    icon: icon::Icon,
     last: Mutex<(Instant, Look)>,
 }
 
 impl Tray {
     /// `None` if there's no panel to be in.
     pub fn start(post: Post, rt: &tokio::runtime::Handle) -> Option<Tray> {
-        let handle = rt.block_on(async { tokio::time::timeout(Duration::from_secs(3), Icon { post, look: Look::default() }.spawn()).await.ok()?.ok() })?;
-        Some(Tray { handle, rt: rt.clone(), last: Mutex::new((Instant::now(), Look::default())) })
+        Some(Tray { icon: icon::Icon::new(post, rt)?, last: Mutex::new((Instant::now(), Look::default())) })
     }
 
     pub fn update(&self, e: Option<&Arc<Engine>>, locked: bool, passcode: bool) {
@@ -109,16 +68,192 @@ impl Tray {
     fn show(&self, last: &mut Look, look: Look) {
         if look != *last {
             *last = look.clone();
+            self.icon.show(look);
+        }
+    }
+
+    pub fn close(self) {
+        self.icon.close();
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod icon {
+    use super::*;
+    use ksni::menu::{MenuItem, StandardItem};
+    use ksni::{Handle, TrayMethods};
+
+    struct Shown {
+        post: Post,
+        look: Look,
+    }
+
+    impl ksni::Tray for Shown {
+        fn id(&self) -> String {
+            "teleshelf".into()
+        }
+        fn title(&self) -> String {
+            "Teleshelf".into()
+        }
+        fn icon_name(&self) -> String {
+            String::new()
+        }
+        fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+            let Some(i) = self.look.picture() else { return vec![] };
+            let (width, height) = (i.width() as i32, i.height() as i32);
+            // Alpha first, as the panel wants it.
+            let data = i.pixels().flat_map(|p| [p[3], p[0], p[1], p[2]]).collect();
+            vec![ksni::Icon { width, height, data }]
+        }
+        fn tool_tip(&self) -> ksni::ToolTip {
+            ksni::ToolTip { title: "Teleshelf".into(), description: self.look.line.clone(), ..Default::default() }
+        }
+        fn activate(&mut self, _: i32, _: i32) {
+            self.post.send(Msg::Wish(Wish::Show));
+        }
+        fn menu(&self) -> Vec<MenuItem<Self>> {
+            let mut all = vec![
+                StandardItem { label: "Open Teleshelf".into(), activate: Box::new(|t: &mut Self| t.post.send(Msg::Wish(Wish::Show))), ..Default::default() }.into(),
+                StandardItem { label: if self.look.line.is_empty() { "Nothing to do".into() } else { self.look.line.clone() }, enabled: false, ..Default::default() }.into(),
+                MenuItem::Separator,
+                StandardItem { label: "Quit".into(), activate: Box::new(|t: &mut Self| t.post.send(Msg::Wish(Wish::Quit))), ..Default::default() }.into(),
+            ];
+            if self.look.lock {
+                all.insert(1, StandardItem { label: "Lock".into(), activate: Box::new(|t: &mut Self| t.post.send(Msg::Lock)), ..Default::default() }.into());
+            }
+            all
+        }
+    }
+
+    pub struct Icon {
+        handle: Handle<Shown>,
+        rt: tokio::runtime::Handle,
+    }
+
+    impl Icon {
+        pub fn new(post: Post, rt: &tokio::runtime::Handle) -> Option<Icon> {
+            let handle = rt.block_on(async { tokio::time::timeout(Duration::from_secs(3), Shown { post, look: Look::default() }.spawn()).await.ok()?.ok() })?;
+            Some(Icon { handle, rt: rt.clone() })
+        }
+        pub fn show(&self, look: Look) {
             let h = self.handle.clone();
             self.rt.spawn(async move {
                 h.update(|i| i.look = look).await;
             });
         }
+        pub fn close(self) {
+            let h = self.handle.clone();
+            // The panel may not answer any more; that's no reason to wait for it.
+            let _ = self.rt.block_on(async { tokio::time::timeout(Duration::from_secs(2), async { h.shutdown().await }).await });
+        }
+    }
+}
+
+#[cfg(windows)]
+mod icon {
+    use super::*;
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    /// It lives on a thread of its own, as Windows tells whoever made it what
+    /// happens to it, and the window's thread isn't always there.
+    pub struct Icon {
+        say: Sender<Option<Look>>,
+        thread: u32,
+        done: std::thread::JoinHandle<()>,
     }
 
-    pub fn close(self) {
-        let h = self.handle.clone();
-        // The panel may not answer any more; that's no reason to wait for it.
-        let _ = self.rt.block_on(async { tokio::time::timeout(std::time::Duration::from_secs(2), async { h.shutdown().await }).await });
+    impl Icon {
+        pub fn new(post: Post, _: &tokio::runtime::Handle) -> Option<Icon> {
+            let (say, hear) = channel();
+            let (ready, wait) = channel();
+            let done = std::thread::Builder::new().name("tray".into()).spawn(move || run(post, hear, ready)).ok()?;
+            let thread = wait.recv_timeout(Duration::from_secs(5)).ok()??;
+            Some(Icon { say, thread, done })
+        }
+        fn wake(&self) {
+            // SAFETY: only numbers; the thread has a queue since it was ready.
+            unsafe { PostThreadMessageW(self.thread, WM_APP, 0, 0) };
+        }
+        pub fn show(&self, look: Look) {
+            let _ = self.say.send(Some(look));
+            self.wake();
+        }
+        pub fn close(self) {
+            let _ = self.say.send(None);
+            self.wake();
+            // Else the icon stays until the mouse is moved over it.
+            let _ = self.done.join();
+        }
+    }
+
+    fn picture(l: &Look) -> Option<tray_icon::Icon> {
+        let i = l.picture()?;
+        let (w, h) = i.dimensions();
+        tray_icon::Icon::from_rgba(i.into_raw(), w, h).ok()
+    }
+
+    fn run(post: Post, hear: Receiver<Option<Look>>, ready: Sender<Option<u32>>) {
+        let menu = Menu::new();
+        let open = MenuItem::with_id("open", "Open Teleshelf", true, None);
+        let lock = MenuItem::with_id("lock", "Lock", true, None);
+        let line = MenuItem::with_id("line", "Nothing to do", false, None);
+        let quit = MenuItem::with_id("quit", "Quit", true, None);
+        let _ = menu.append_items(&[&open, &line, &PredefinedMenuItem::separator(), &quit]);
+        let p = post.clone();
+        MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| match e.id.0.as_str() {
+            "open" => p.send(Msg::Wish(Wish::Show)),
+            "lock" => p.send(Msg::Lock),
+            "quit" => p.send(Msg::Wish(Wish::Quit)),
+            _ => {}
+        })));
+        // The first one stays for good; it sends to the same place.
+        TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
+            if matches!(e, TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. }) {
+                post.send(Msg::Wish(Wish::Show));
+            }
+        }));
+        let mut b = TrayIconBuilder::new().with_menu(Box::new(menu.clone())).with_menu_on_left_click(false).with_tooltip("Teleshelf");
+        if let Some(i) = picture(&Look::default()) {
+            b = b.with_icon(i);
+        }
+        let Ok(tray) = b.build() else {
+            let _ = ready.send(None);
+            return;
+        };
+        // SAFETY: plain calls on this thread's own queue.
+        let mut m: MSG = unsafe {
+            let mut m = std::mem::zeroed();
+            PeekMessageW(&mut m, std::ptr::null_mut(), WM_USER, WM_USER, PM_NOREMOVE);
+            let _ = ready.send(Some(GetCurrentThreadId()));
+            m
+        };
+        let mut locks = false;
+        // SAFETY: as above.
+        while unsafe { GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) } > 0 {
+            if m.message != WM_APP || !m.hwnd.is_null() {
+                // SAFETY: the message is the one just got.
+                unsafe {
+                    TranslateMessage(&m);
+                    DispatchMessageW(&m);
+                }
+                continue;
+            }
+            for l in hear.try_iter() {
+                let Some(l) = l else { return };
+                let _ = tray.set_icon(picture(&l));
+                let words = if l.line.is_empty() { "Nothing to do" } else { &l.line };
+                // Windows shows no more than that.
+                let _ = tray.set_tooltip(Some(format!("Teleshelf\n{words}").chars().take(120).collect::<String>()));
+                line.set_text(words.replace('&', "&&"));
+                if l.lock != locks {
+                    locks = l.lock;
+                    let _ = if locks { menu.insert(&lock, 1) } else { menu.remove(&lock) };
+                }
+            }
+        }
     }
 }

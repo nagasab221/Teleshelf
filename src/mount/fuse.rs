@@ -1,7 +1,8 @@
-//! The shelf as an ordinary folder.
+//! With FUSE.
 
 use crate::crypto::BLOCK_PLAIN;
 use crate::engine::{Engine, ReadError, Work};
+use crate::index::Index;
 use crate::model::{Id, now};
 use fuser::*;
 use parking_lot::Mutex;
@@ -9,7 +10,7 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -94,11 +95,26 @@ impl Mount {
         &self.at
     }
 
+    /// Where a file is in it.
+    pub fn path_of(&self, ix: &Index, id: Id) -> PathBuf {
+        self.at.join(ix.path(id))
+    }
+    /// And what's at a place in it.
+    pub fn find(&self, ix: &Index, p: &Path) -> Option<Id> {
+        ix.find(p.strip_prefix(&self.at).ok()?.to_str()?)
+    }
+
     pub fn is_alive(&self) -> bool {
         use std::os::unix::fs::MetadataExt;
         let dev = |p: Option<&Path>| p.and_then(|p| std::fs::metadata(p).ok()).map(|m| m.dev());
         self.session.is_some() && dev(Some(&self.at)).is_some_and(|d| Some(d) != dev(self.at.parent()))
     }
+}
+
+/// Where our own folder is shown. What's in there is on the shelf already.
+pub fn shown() -> Vec<PathBuf> {
+    let s = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
+    s.lines().filter(|l| l.contains(" fuse.teleshelf ")).filter_map(|l| l.split(' ').nth(1)).map(|p| PathBuf::from(p.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\"))).collect()
 }
 
 fn writable(dir: &File, on: bool) {

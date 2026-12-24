@@ -154,7 +154,7 @@ fn api() -> Result<&'static Api, &'static str> {
     static ALL: OnceLock<Result<Api, String>> = OnceLock::new();
     ALL.get_or_init(|| {
         // SAFETY: loading it runs only its own preparations.
-        let lib = NAMES.iter().find_map(|n| unsafe { Library::new(*n) }.ok()).ok_or("To play videos here, install mpv. Until then they open with another program.")?;
+        let lib = NAMES.iter().find_map(|n| unsafe { Library::new(*n) }.ok()).ok_or(crate::os::NO_MPV)?;
         let a = Api::find(lib).map_err(|_| "This mpv is too old to play videos here. Update it.")?;
         // SAFETY: it needs nothing.
         let v = unsafe { (a.client_api_version)() };

@@ -1,5 +1,8 @@
 //! Starts Teleshelf, or hands its wishes to the one that's running.
 
+// No black window beside our own.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 use teleshelf::home::Home;
@@ -11,13 +14,13 @@ teleshelf               open the window
 teleshelf FILE…         copy files or folders to the shelf, once
 teleshelf --sync FOLDER…
                         keep folders synced: what changes in them goes up
-teleshelf --hidden      start with the icon in the panel only
+teleshelf --hidden      start with the icon only
 teleshelf --quit        quit the one that's running
 
 TELESHELF_HOME=FOLDER keeps everything in that folder, for a second shelf.";
 
 fn main() -> ExitCode {
-    give_memory_back();
+    teleshelf::os::begin();
     let mut hidden = false;
     let mut files: Vec<PathBuf> = vec![];
     let mut backup = false;
@@ -61,16 +64,5 @@ fn main() -> ExitCode {
             eprintln!("teleshelf: {e}");
             ExitCode::FAILURE
         }
-    }
-}
-
-/// Large pictures leave holes behind that glibc keeps for itself. Big pieces
-/// taken straight from the system go back to it at once.
-fn give_memory_back() {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    // Before any other thread starts; only sets numbers.
-    unsafe {
-        libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20);
-        libc::mallopt(libc::M_ARENA_MAX, 2);
     }
 }

@@ -3,6 +3,7 @@
 use crate::crypto::{self, RecoveryKey};
 use crate::engine::{Engine, Limits};
 use crate::model::PART_BLOCKS;
+use crate::os::{self, store};
 use crate::passcode::{Kept, Lock, Sealed};
 use crate::remote::Remote;
 use crate::tg::{Creds, Login, Tg};
@@ -191,7 +192,7 @@ pub enum View {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { channel: 0, channel_title: String::new(), bot: String::new(), folder: home().join("Teleshelf"), folder_on: true, limits: Limits::default(), light: false, night: Theme::Night, day: Theme::Day, accent: 0, back: Back::Pattern, back_dim: 35, back_blur: false, changed: 0, look: Look::Chat, view: View::Chat, about: true, tray: true, autostart: true, menu: true, lock_after: 60, size: (1180.0, 760.0), side: 228.0, updates: true, version: String::new(), paused: false, volume: 100.0, muted: false, speed: 1.0, tile: 1.0, sorts: Default::default() }
+        Settings { channel: 0, channel_title: String::new(), bot: String::new(), folder: os::home().join("Teleshelf"), folder_on: true, limits: Limits::default(), light: false, night: Theme::Night, day: Theme::Day, accent: 0, back: Back::Pattern, back_dim: 35, back_blur: false, changed: 0, look: Look::Chat, view: View::Chat, about: true, tray: true, autostart: true, menu: true, lock_after: 60, size: (1180.0, 760.0), side: 228.0, updates: true, version: String::new(), paused: false, volume: 100.0, muted: false, speed: 1.0, tile: 1.0, sorts: Default::default() }
     }
 }
 
@@ -219,14 +220,6 @@ impl Secrets {
     }
 }
 
-fn home() -> PathBuf {
-    std::env::var_os("HOME").map_or_else(|| "/".into(), PathBuf::from)
-}
-
-fn xdg(var: &str, or: &str) -> PathBuf {
-    std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home().join(or))
-}
-
 /// The folders. `TELESHELF_HOME` puts everything in one place instead, for a
 /// second shelf or for trying things.
 #[derive(Clone, Debug)]
@@ -244,7 +237,7 @@ impl Home {
                 let h = std::path::absolute(h).unwrap_or_default();
                 Home { config: h.clone(), data: h.join("shelf"), own: Some(blake3::hash(h.to_string_lossy().as_bytes()).to_hex()[..12].to_string()) }
             }
-            None => Home { config: xdg("XDG_CONFIG_HOME", ".config").join("teleshelf"), data: xdg("XDG_DATA_HOME", ".local/share").join("teleshelf"), own: None },
+            None => Home { config: os::config_dir(), data: os::data_dir(), own: None },
         }
     }
 
@@ -256,14 +249,14 @@ impl Home {
     }
     pub fn save(&self, s: &Settings) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.config)?;
-        write_safely(&self.settings_path(), &serde_json::to_vec_pretty(s).expect("settings are plain"), 0o644)
+        write_safely(&self.settings_path(), &serde_json::to_vec_pretty(s).expect("settings are plain"), false)
     }
 
     /// Where other programs open files from while the folder is off. Nobody
     /// comes across it, and it's gone when the computer is off.
     pub fn hidden_folder(&self) -> PathBuf {
         let name = self.own.as_ref().map_or_else(|| "teleshelf".into(), |o| format!("teleshelf-{o}"));
-        std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_dir()).map_or_else(|| self.data.join("open"), |p| p.join(name))
+        os::brief_dir().map_or_else(|| self.data.join("open"), |p| p.join(name))
     }
 
     // ---- secrets ----
@@ -314,7 +307,7 @@ impl Home {
     /// Into a file.
     pub(crate) fn write_secrets(&self, s: &Secrets) -> anyhow::Result<()> {
         std::fs::create_dir_all(&self.config)?;
-        write_safely(&self.secrets_file(), &Home::secrets_text(s)?, 0o600)?;
+        write_safely(&self.secrets_file(), &Home::secrets_text(s)?, true)?;
         Ok(())
     }
 
@@ -347,7 +340,7 @@ impl Home {
     pub fn keep_login(&self, key: &RecoveryKey, l: &Login) {
         let _ = std::fs::create_dir_all(&self.data);
         let b = crypto::seal(&key.label_key(), b"login", &serde_json::to_vec(l).expect("a login is plain"));
-        let _ = write_safely(&self.data.join("login"), &b, 0o600);
+        let _ = write_safely(&self.data.join("login"), &b, true);
     }
 
     /// Opens the shelf that was set up. Doesn't connect yet.
@@ -386,14 +379,14 @@ impl Home {
 
     // ---- the right-click menu ----
 
-    /// The two ways to add something, in Dolphin's menu.
+    /// The two ways to add something, in the file manager's menu.
     pub fn set_menu(&self, on: bool) {
         // A second shelf has none.
         if self.own.is_some() {
             return;
         }
         let Ok(exe) = std::env::current_exe() else { return };
-        write_menu(&xdg("XDG_DATA_HOME", ".local/share").join("kio/servicemenus"), &exe, on);
+        os::set_menu(&exe, on);
     }
 
     // ---- starting at login ----
@@ -402,15 +395,7 @@ impl Home {
         if self.own.is_some() {
             return;
         }
-        let p = xdg("XDG_CONFIG_HOME", ".config").join("autostart/teleshelf.desktop");
-        if !on {
-            let _ = std::fs::remove_file(p);
-            return;
-        }
-        let Ok(exe) = std::env::current_exe() else { return };
-        let exe = exe.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%");
-        let _ = std::fs::create_dir_all(p.parent().expect("it has one"));
-        let _ = std::fs::write(p, format!("[Desktop Entry]\nType=Application\nName=Teleshelf\nIcon=teleshelf\nExec=\"{exe}\" --hidden\nX-GNOME-Autostart-enabled=true\n"));
+        os::set_autostart(on);
     }
 }
 
@@ -418,103 +403,20 @@ impl Home {
 pub const ONCE: &str = "Copy to Teleshelf once";
 pub const SYNCED: &str = "Keep synced with Teleshelf";
 
-fn write_menu(dir: &Path, exe: &Path, on: bool) {
-    use std::os::unix::fs::PermissionsExt;
-    let exe = exe.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%");
-    let all = [
-        ("send-to-teleshelf.desktop", "application/octet-stream;inode/directory;", "send", ONCE, "edit-copy", ""),
-        ("back-up-with-teleshelf.desktop", "inode/directory;", "backup", SYNCED, "folder-sync", "--sync "),
-    ];
-    for (file, kinds, action, name, icon, with) in all {
-        let p = dir.join(file);
-        if !on {
-            let _ = std::fs::remove_file(p);
-            continue;
-        }
-        let s = format!("[Desktop Entry]\nType=Service\nMimeType={kinds}\nX-KDE-ServiceTypes=KonqPopupMenu/Plugin\nActions={action};\nX-KDE-Priority=TopLevel\n\n[Desktop Action {action}]\nName={name}\nIcon={icon}\nExec=\"{exe}\" {with}%F\n");
-        if std::fs::read_to_string(&p).is_ok_and(|was| was == s) {
-            continue;
-        }
-        let _ = std::fs::create_dir_all(dir);
-        // Dolphin only trusts those that may be run.
-        if std::fs::write(&p, s).is_ok() {
-            let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755));
-        }
-    }
-}
-
 /// For the recovery key, where the person wants it.
 pub fn write_private(p: &Path, b: &[u8]) -> std::io::Result<()> {
-    write_safely(p, b, 0o600)
+    write_safely(p, b, true)
 }
 
 /// All of it or nothing, even if the power goes.
-fn write_safely(p: &Path, b: &[u8], mode: u32) -> std::io::Result<()> {
+fn write_safely(p: &Path, b: &[u8], private: bool) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let tmp = p.with_extension("new");
     let _ = std::fs::remove_file(&tmp);
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&tmp)?;
+    let mut f = os::make_file(&tmp, private)?;
     f.write_all(b)?;
     f.sync_all()?;
     std::fs::rename(tmp, p)
-}
-
-/// The system's password store (KWallet, GNOME Keyring and others).
-mod store {
-    use secret_service::{EncryptionType, SecretService};
-    use std::collections::HashMap;
-
-    fn about(name: &str) -> HashMap<&str, &str> {
-        HashMap::from([("application", "teleshelf"), ("shelf", name)])
-    }
-
-    pub async fn load(name: &str) -> anyhow::Result<Option<Vec<u8>>> {
-        let ss = SecretService::connect(EncryptionType::Dh).await?;
-        let found = ss.search_items(about(name)).await?;
-        let item = match (found.unlocked.first(), found.locked.first()) {
-            (Some(i), _) => i,
-            (None, Some(i)) => {
-                i.unlock().await?;
-                i
-            }
-            _ => return Ok(None),
-        };
-        Ok(Some(item.get_secret().await?))
-    }
-
-    pub async fn save(name: &str, secret: &[u8]) -> anyhow::Result<()> {
-        let ss = SecretService::connect(EncryptionType::Dh).await?;
-        let c = ss.get_default_collection().await?;
-        if c.is_locked().await? {
-            c.unlock().await?;
-        }
-        c.create_item("Teleshelf", about(name), secret, true, "application/json").await?;
-        // Trust, but check: some stores say yes and keep nothing.
-        anyhow::ensure!(load(name).await?.as_deref() == Some(secret), "the password store didn't keep it");
-        Ok(())
-    }
-
-    pub async fn remove(name: &str) -> anyhow::Result<()> {
-        let ss = SecretService::connect(EncryptionType::Dh).await?;
-        for i in ss.search_items(about(name)).await?.unlocked {
-            i.delete().await?;
-        }
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod menu_tests {
-    #[test]
-    fn the_menu_comes_and_goes() {
-        let d = crate::test_dir();
-        super::write_menu(d.path(), "/opt/my apps/teleshelf".as_ref(), true);
-        let s = std::fs::read_to_string(d.path().join("back-up-with-teleshelf.desktop")).unwrap();
-        assert!(s.contains("Exec=\"/opt/my apps/teleshelf\" --sync %F") && s.contains("MimeType=inode/directory;\n"), "{s}");
-        super::write_menu(d.path(), "/opt/my apps/teleshelf".as_ref(), false);
-        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
-    }
 }
 
 #[cfg(test)]

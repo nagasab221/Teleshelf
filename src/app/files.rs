@@ -547,7 +547,10 @@ impl Files {
         }
         self.drag(app, ui);
         #[cfg(target_os = "linux")]
-        if app.dnd.as_ref().is_some_and(|d| d.hovering()) || ui.ctx().input(|i| !i.raw.hovered_files.is_empty()) {
+        let over = app.dnd.as_ref().is_some_and(|d| d.hovering());
+        #[cfg(not(target_os = "linux"))]
+        let over = false;
+        if over || ui.ctx().input(|i| !i.raw.hovered_files.is_empty()) {
             self.drop_sign(&e, ui, main, &t);
         }
         if live {
@@ -1002,7 +1005,7 @@ impl Files {
     /// Where a file is in the folder on this computer.
     fn outside(&self, app: &App, e: &Engine, id: Id) -> Option<std::path::PathBuf> {
         let m = app.shelf.as_ref()?.mount.as_ref()?;
-        Some(m.at().join(e.look(|ix| ix.path(id))))
+        Some(e.look(|ix| m.path_of(ix, id)))
     }
 
     /// Keeps the trail of where one was.
@@ -3172,7 +3175,9 @@ impl Files {
             y = self.sync_told(e, ui, &t, r, y, folder);
         }
         if app.shows_folder() && button_at(ui, &t, Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 36.0)), "Show in file manager", Kind::Soft, true).clicked() {
-            super::open_outside(app.set.folder.join(e.look(|ix| ix.path(folder))));
+            if let Some(m) = app.shelf.as_ref().and_then(|s| s.mount.as_ref()) {
+                super::open_outside(e.look(|ix| m.path_of(ix, folder)));
+            }
         }
     }
 
@@ -3513,20 +3518,7 @@ pub fn over(ui: &Ui, r: Rect) -> bool {
     ui.is_enabled() && ui.rect_contains_pointer(r)
 }
 
-/// Opens the file manager with this file chosen.
-fn reveal(p: &std::path::Path) {
-    use std::process::{Command, Stdio};
-    let uri: String = p.to_string_lossy().bytes().map(|b| if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-    let ok = Command::new("dbus-send").args(["--session", "--print-reply", "--reply-timeout=4000", "--dest=org.freedesktop.FileManager1", "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems"]).arg(format!("array:string:file://{uri}")).arg("string:").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
-    let p = p.to_path_buf();
-    std::thread::spawn(move || {
-        if !ok.is_ok_and(|mut c| c.wait().is_ok_and(|s| s.success()))
-            && let Some(d) = p.parent()
-        {
-            super::open_outside(d);
-        }
-    });
-}
+use crate::os::reveal;
 
 #[cfg(test)]
 mod tests {

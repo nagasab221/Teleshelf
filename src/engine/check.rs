@@ -9,7 +9,7 @@
 use super::*;
 use crate::crypto::BLOCK_PLAIN;
 use crate::tg::Patience;
-use std::os::unix::fs::FileExt;
+use crate::os::FileExt;
 use tokio::task::JoinSet;
 
 /// Pieces that are loaded, of half a megabyte each.

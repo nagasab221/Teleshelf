@@ -305,14 +305,14 @@ impl eframe::App for Shell {
         #[cfg(debug_assertions)]
         self.0.borrow_mut().script.feed(ctx, raw);
     }
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         std::thread::sleep(FRAME.saturating_sub(self.1.elapsed()));
         self.1 = Instant::now();
         let mut a = self.0.borrow_mut();
         #[cfg(target_os = "linux")]
         if !a.dnd_tried {
             a.dnd_tried = true;
-            a.dnd = dnd::Dnd::connect(frame, ui.ctx());
+            a.dnd = dnd::Dnd::connect(_frame, ui.ctx());
         }
         #[cfg(debug_assertions)]
         let began = Instant::now();
@@ -690,7 +690,7 @@ impl App {
                 let to = f.folder();
                 let at = s.mount.as_ref().map(|m| m.at());
                 let (own, new): (Vec<PathBuf>, Vec<PathBuf>) = l.into_iter().partition(|p| at.is_some_and(|a| p.starts_with(a)));
-                let ids: Vec<Id> = own.iter().filter_map(|p| p.strip_prefix(at?).ok()?.to_str()).filter_map(|p| s.engine.look(|ix| ix.find(p))).collect();
+                let ids: Vec<Id> = own.iter().filter_map(|p| s.engine.look(|ix| s.mount.as_ref()?.find(ix, p))).collect();
                 s.engine.move_to(&ids, to);
                 if !new.is_empty() {
                     s.engine.add_paths(to, new);
@@ -750,11 +750,10 @@ impl App {
                 match r {
                     Ok((m, aside)) => {
                         m.shut(self.lock.is_some());
-                        s.mount = Some(m);
-                        let (l, e, at) = (std::mem::take(&mut s.to_open), s.engine.clone(), s.mount.as_ref().map(|m| m.at().to_path_buf()).unwrap_or_default());
-                        for id in l {
-                            open_outside(at.join(e.look(|ix| ix.path(id))));
+                        for id in std::mem::take(&mut s.to_open) {
+                            open_outside(s.engine.look(|ix| m.path_of(ix, id)));
                         }
+                        s.mount = Some(m);
                         if let Some(a) = aside {
                             self.say(format!("There were files in the folder already. They're now in {}.", a.display()));
                         }
@@ -1175,21 +1174,15 @@ fn logo(ui: &egui::Ui, r: egui::Rect) {
 
 /// A path the way people write it.
 pub fn nice(p: &std::path::Path) -> String {
-    match std::env::var_os("HOME").and_then(|h| p.strip_prefix(h).ok().map(|r| r.to_path_buf())) {
+    match p.strip_prefix(crate::os::home()).ok().map(|r| r.to_path_buf()) {
         Some(r) if r.as_os_str().is_empty() => "~".into(),
-        Some(r) => format!("~/{}", r.display()),
-        None => p.display().to_string(),
+        // Nobody writes it with a tilde on Windows.
+        Some(r) if !cfg!(windows) => format!("~/{}", r.display()),
+        _ => p.display().to_string(),
     }
 }
 
-/// Opens a file, folder or address in the program meant for it.
-pub fn open_outside(what: impl AsRef<std::ffi::OsStr>) {
-    use std::process::{Command, Stdio};
-    let r = Command::new("xdg-open").arg(what).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
-    if let Ok(mut c) = r {
-        std::thread::spawn(move || c.wait());
-    }
-}
+pub use crate::os::open_outside;
 
 /// And takes the bare folder away, unless it's used again.
 fn unmount(m: Option<Mount>, keep: Option<&PathBuf>) {

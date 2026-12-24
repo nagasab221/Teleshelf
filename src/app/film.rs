@@ -27,7 +27,11 @@ pub struct Gfx {
 
 impl Gfx {
     pub fn new(cc: &eframe::CreationContext) -> Option<Gfx> {
+        #[cfg(not(target_os = "linux"))]
+        let display = Display::Other;
+        #[cfg(target_os = "linux")]
         use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+        #[cfg(target_os = "linux")]
         let display = match cc.display_handle().ok().map(|h| h.as_raw()) {
             Some(RawDisplayHandle::Wayland(d)) => Display::Wayland(d.display.as_ptr()),
             Some(RawDisplayHandle::Xlib(d)) => d.display.map_or(Display::Other, |d| Display::X11(d.as_ptr())),

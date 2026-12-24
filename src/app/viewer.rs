@@ -528,8 +528,8 @@ fn loved(e: &Engine, id: Id) -> bool {
 /// Kinds our own reader doesn't know, such as HEIC and AVIF.
 pub fn other(b: &[u8], most: u32) -> Option<egui::ColorImage> {
     use std::io::Write;
-    use std::process::{Command, Stdio};
-    let mut c = Command::new("ffmpeg").args(["-v", "error", "-i", "pipe:0", "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    use std::process::Stdio;
+    let mut c = crate::os::quiet("ffmpeg").args(["-v", "error", "-i", "pipe:0", "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let mut to = c.stdin.take()?;
     std::thread::scope(|s| {
         s.spawn(move || {

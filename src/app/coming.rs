@@ -112,8 +112,7 @@ impl App {
     /// Where files are in the folder, or in the hidden one.
     fn in_folder(&self, ids: &[Id]) -> Vec<Option<PathBuf>> {
         let Some(s) = &self.shelf else { return vec![] };
-        let at = s.mount.as_ref().map(|m| m.at().to_path_buf());
-        s.engine.look(|ix| ids.iter().map(|id| Some(at.as_ref()?.join(ix.path(*id)))).collect())
+        s.engine.look(|ix| ids.iter().map(|id| Some(s.mount.as_ref()?.path_of(ix, *id))).collect())
     }
 
     /// Puts files on the clipboard, for file managers and the like.
@@ -171,7 +170,7 @@ impl App {
                 };
                 let at = dir.join(format!("{}.{end}", sid.hex()));
                 std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&at, b)).map_err(|_| "There's no room to save the picture.")?;
-                crate::wallpaper::set(&at)?;
+                crate::os::set_wallpaper(&at)?;
                 for f in std::fs::read_dir(&dir).into_iter().flatten().flatten().filter(|f| f.path() != at) {
                     let _ = std::fs::remove_file(f.path());
                 }
@@ -187,7 +186,7 @@ impl App {
     fn open_now(&mut self, id: Id) {
         let Some(s) = &self.shelf else { return };
         match &s.mount {
-            Some(m) => open_outside(m.at().join(s.engine.look(|ix| ix.path(id)))),
+            Some(m) => open_outside(s.engine.look(|ix| m.path_of(ix, id))),
             None => self.open_later(id),
         }
     }

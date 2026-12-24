@@ -102,11 +102,8 @@ const WEEK: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /// Milliseconds since 1970, on the local clock.
 pub fn local(ms: i64) -> Day {
-    let secs: libc::time_t = ms.div_euclid(1000);
-    // SAFETY: a plain struct, filled by the call.
-    let mut t: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&secs, &mut t) };
-    Day { year: t.tm_year + 1900, month: t.tm_mon as u8, day: t.tm_mday as u8, week: t.tm_wday as u8, hour: t.tm_hour as u8, minute: t.tm_min as u8 }
+    let c = crate::os::clock(ms);
+    Day { year: c.year, month: c.month, day: c.day, week: c.week, hour: c.hour, minute: c.minute }
 }
 
 impl Day {

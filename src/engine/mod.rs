@@ -57,8 +57,8 @@ pub struct Stamp {
 
 impl Stamp {
     pub fn of(m: &std::fs::Metadata) -> Stamp {
-        use std::os::unix::fs::MetadataExt;
-        Stamp { size: m.len(), mtime: m.mtime(), nanos: m.mtime_nsec() }
+        let (mtime, nanos) = crate::os::changed(m);
+        Stamp { size: m.len(), mtime, nanos }
     }
     pub fn millis(&self) -> i64 {
         self.mtime * 1000 + self.nanos / 1_000_000
@@ -1009,15 +1009,7 @@ impl Engine {
     }
 }
 
-/// Room left on the disk a path is on, or will be on.
-pub fn free_at(p: &Path) -> Option<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let p = p.ancestors().find(|p| p.exists())?;
-    let p = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
-    // SAFETY: a plain struct of numbers, filled by the call.
-    let mut v: libc::statvfs = unsafe { std::mem::zeroed() };
-    (unsafe { libc::statvfs(p.as_ptr(), &mut v) } == 0).then_some(v.f_bavail as u64 * v.f_frsize as u64)
-}
+pub use crate::os::free_at;
 
 /// How far a shelf is, read from outside while the app runs. Changes nothing.
 /// The files still waiting, with why if they failed, and those that are up.

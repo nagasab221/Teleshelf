@@ -1,6 +1,7 @@
 //! Small preview pictures, and how long and how large things are.
 
 use crate::model::Facts;
+use crate::os::{patient, quiet};
 use std::io::Cursor;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -101,7 +102,7 @@ fn run(mut c: Command, limit: Duration) -> Option<Vec<u8>> {
 }
 
 fn probe(path: &Path) -> Option<Facts> {
-    let mut c = Command::new("ffprobe");
+    let mut c = quiet("ffprobe");
     c.args(["-v", "error", "-show_entries", "stream=codec_type,width,height:stream_side_data=rotation:format=duration", "-of", "json"]).arg(path);
     let v: serde_json::Value = serde_json::from_slice(&run(c, Duration::from_secs(20))?).ok()?;
     let mut f = Facts::default();
@@ -117,7 +118,7 @@ fn probe(path: &Path) -> Option<Facts> {
 }
 
 fn frame(path: &Path, at: f64) -> Option<image::DynamicImage> {
-    let mut c = Command::new("ffmpeg");
+    let mut c = quiet("ffmpeg");
     c.args(["-v", "error", "-nostdin", "-ss", &format!("{at:.2}"), "-i"]).arg(path);
     c.args(["-map", "0:v:0", "-frames:v", "1", "-vf", &format!("scale='if(gt(iw,ih),min({SIDE},iw),-2)':'if(gt(iw,ih),-2,min({SIDE},ih))'"), "-f", "image2pipe", "-c:v", "png", "-"]);
     let b = run(c, Duration::from_secs(40))?;
@@ -126,7 +127,7 @@ fn frame(path: &Path, at: f64) -> Option<image::DynamicImage> {
 
 /// The first page of a PDF. The file may be called anything.
 fn page(path: &Path) -> Option<image::DynamicImage> {
-    let mut c = Command::new("pdftoppm");
+    let mut c = quiet("pdftoppm");
     c.args(["-q", "-f", "1", "-l", "1", "-singlefile", "-scale-to", &PAGE.to_string(), "-png"]).arg(path);
     image::load(Cursor::new(run(c, Duration::from_secs(20))?), image::ImageFormat::Png).ok()
 }
@@ -140,8 +141,8 @@ pub fn has_pages(name: &str) -> bool {
 /// lines, 30 pictures a second, about 2 Mbit/s. False if it can't be done.
 /// Stops when it's dropped.
 pub async fn small(from: &Path, to: &Path) -> bool {
-    let mut c = tokio::process::Command::new("nice");
-    c.args(["-n", "19", "ffmpeg", "-v", "error", "-nostdin", "-y", "-hwaccel", "auto", "-i"]).arg(from);
+    let mut c = tokio::process::Command::from(patient("ffmpeg"));
+    c.args(["-v", "error", "-nostdin", "-y", "-hwaccel", "auto", "-i"]).arg(from);
     c.args(["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-map_metadata", "-1"]);
     c.args(["-vf", "fps=30,scale='if(gt(iw,ih),-2,min(720,iw))':'if(gt(iw,ih),min(720,ih),-2)',format=yuv420p"]);
     c.args(["-c:v", "libx264", "-preset", "veryfast", "-threads", "4", "-crf", "25", "-maxrate", "2M", "-bufsize", "4M", "-g", "60"]);

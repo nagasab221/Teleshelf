@@ -5,7 +5,7 @@ use crate::crypto::{self, BLOCK, BLOCK_PLAIN};
 use crate::model::{Caption, Label, Part, Preview, TRAILER, aligned};
 use crate::tg::{Error, Upload};
 use std::fs::File;
-use std::os::unix::fs::FileExt;
+use crate::os::FileExt;
 use tokio::task::JoinSet;
 
 enum Stop {

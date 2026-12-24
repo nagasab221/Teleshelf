@@ -201,7 +201,7 @@ impl Fake {
         assert!(at % 4096 == 0 && len <= BLOCK && at / (1 << 20) == (at + len as u64 - 1) / (1 << 20), "{at} {len}");
         self.trip(len, p).await?;
         self.given.fetch_add(len as u64, Relaxed);
-        use std::os::unix::fs::FileExt;
+        use crate::os::FileExt;
         let Ok(f) = std::fs::File::open(self.doc_path(msg)) else { return Err(Error::Odd("gone".into())) };
         let mut b = vec![0; len];
         let n = f.read_at(&mut b, at).expect("reading");

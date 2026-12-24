@@ -6,7 +6,7 @@ use crate::model::{Content, Id, Label, TRAILER};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
-use std::os::unix::fs::FileExt;
+use crate::os::FileExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Default, PartialEq)]
@@ -51,7 +51,7 @@ pub fn unlock(parts: &[PathBuf], key: &RecoveryKey, to: &Path) -> io::Result<Unl
             continue;
         }
         // Names come from the parts; they mustn't lead out of the folder.
-        let safe: PathBuf = l.path.split('/').filter(|n| !n.is_empty() && *n != "." && *n != "..").collect();
+        let safe: PathBuf = l.path.split('/').filter(|n| !n.is_empty() && *n != "." && *n != "..").map(|n| crate::os::disk_name(n).into_owned()).collect();
         let mut path = to.join(&safe);
         let (stem, end) = (path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default());
         let mut n = 2;

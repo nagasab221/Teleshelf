@@ -1,7 +1,7 @@
 use super::*;
 use crate::crypto::BLOCK_PLAIN;
 use crate::fake::Fake;
-use std::os::unix::fs::FileExt;
+use crate::os::FileExt;
 
 struct Pc {
     dir: tempfile::TempDir,
@@ -660,6 +660,10 @@ async fn a_backed_up_folder_stays_up_to_date() {
     put("a/b/two.bin", &two, 400);
     put("fresh.bin", b"being written", 0);
     put("big.crdownload", b"half", 300);
+    // Windows only lets everybody make links of this older kind.
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).args([root.join("round"), root.clone()].map(|p| p.to_string_lossy().replace('/', "\\"))).output().unwrap().status.success());
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&root, root.join("round")).unwrap();
     let pc = pc(&w.fake, &w.key);
     until("ready", || pc.e.is_ready()).await;
@@ -719,7 +723,7 @@ async fn a_backed_up_folder_stays_up_to_date() {
     pc.all_up().await;
     assert_eq!(pc.paths().iter().filter(|p| p.starts_with("Work/a/three")).count(), 2);
 
-    pc.e.stop_backup(&root.canonicalize().unwrap());
+    pc.e.stop_backup(&crate::os::real(&root).unwrap());
     put("four.bin", b"four", 60);
     look(&pc).await;
     assert!(pc.e.transfers().is_empty() && pc.e.backups().is_empty());

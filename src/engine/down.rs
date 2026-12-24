@@ -7,7 +7,7 @@ use crate::model::{Preview, aligned};
 use crate::tg::{Error, Patience};
 use tokio::task::JoinSet;
 use std::fs::File;
-use std::os::unix::fs::FileExt;
+use crate::os::FileExt;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum GetKind {
@@ -422,7 +422,7 @@ impl Engine {
             for at in st.index.below(id) {
                 let Some(i) = st.index.get(at) else { continue };
                 let chain = st.index.chain(at);
-                let to = chain[above..].iter().fold(folder.to_path_buf(), |p, i| p.join(&i.name));
+                let to = chain[above..].iter().fold(folder.to_path_buf(), |p, i| p.join(&*crate::os::disk_name(&i.name)));
                 if i.is_dir() {
                     let _ = std::fs::create_dir_all(&to);
                     continue;
@@ -434,7 +434,7 @@ impl Engine {
         }
         for (id, content, to) in jobs {
             // Never over something that's there, or on its way there.
-            let taken = |p: &Path| p.exists() || st.gets.iter().any(|g| matches!(&g.kind, GetKind::Copy { to } if to == p));
+            let taken = |p: &Path| p.exists() || st.gets.iter().any(|g| matches!(&g.kind, GetKind::Copy { to } if same_place(to, p)));
             let to = if taken(&to) {
                 let (stem, end) = (to.file_stem().unwrap_or_default().to_string_lossy().into_owned(), to.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default());
                 (2..).map(|n| to.with_file_name(format!("{stem} ({n}){end}"))).find(|p| !taken(p)).expect("there are enough numbers")
@@ -663,6 +663,11 @@ impl Engine {
         }
         std::fs::rename(&part, to).map_err(disk)
     }
+}
+
+/// Whether two paths are one on this computer.
+fn same_place(a: &Path, b: &Path) -> bool {
+    a == b || cfg!(windows) && a.to_string_lossy().to_uppercase() == b.to_string_lossy().to_uppercase()
 }
 
 impl State {
