@@ -10,7 +10,7 @@ pub fn choose(ui: &mut Ui, t: &Th, at: egui::Pos2, width: f32, now: &mut Look) -
     let w = (width - 16.0) / 2.0;
     let inner = w - 24.0;
     let pic = vec2(inner, (inner * 0.62).round());
-    let all = [(Look::Chat, "Chat", "Folders are chats, and files stand in them as messages. Like Telegram."), (Look::Cloud, "Cloud", "A tree of folders on the left, files as cards or a list. Like a cloud drive.")];
+    let all = [(Look::Chat, "Chat", "Folders are chats, and files stand in them as messages. Like Telegram."), (Look::Cloud, "Cloud", "A column of folders on the left, files as cards or a list. Like a cloud drive.")];
     let words = all.map(|a| para(ui.painter(), pos2(-9000.0, -9000.0), a.2, 12.5, W::N, t.sub, inner - 4.0).height());
     let h = 12.0 + pic.y + 38.0 + words[0].max(words[1]) + 14.0;
     for (n, (look, name, what)) in all.into_iter().enumerate() {
@@ -87,15 +87,18 @@ pub fn small(p: &Painter, t: &Th, m: Rect, look: Look) {
         fill(at(226.0, 160.0, 34.0, 3.0), 1.5, t.bubble_sub);
         return;
     }
-    fill(at(0.0, 12.0, 72.0, below), 0.0, if t.dark { t.rail } else { t.side });
-    fill(at(8.0, 22.0, 56.0, 14.0), 7.0, t.button);
-    for n in 0..8 {
-        let y = 43.0 + n as f32 * 17.0;
-        if n == 0 {
-            fill(at(5.0, y - 3.0, 62.0, 14.0), 3.0, t.sel);
-        }
-        if n < 4 { fill(at(11.0, y, 8.0, 8.0), 2.0, t.sub) } else { ball(if n > 5 { 18.0 } else { 11.0 }, y, 8.0, COLOURS[[2, 5, 4, 6][n - 4]]) }
-        fill(at(if n > 5 { 31.0 } else { 24.0 }, y + 2.0, [28.0, 24.0, 32.0, 26.0, 30.0, 34.0, 22.0, 26.0][n], 4.0), 2.0, if n == 0 { Color32::WHITE } else { ink });
+    fill(at(0.0, 12.0, 20.0, below), 0.0, t.rail);
+    fill(at(20.0, 12.0, 54.0, below), 0.0, if t.dark { mix(t.side, t.rail, 0.5) } else { t.side });
+    fill(at(2.0, 25.0, 16.0, 16.0), 3.0, t.sel);
+    for n in 0..5 {
+        fill(at(6.0, 29.0 + n as f32 * 20.0, 8.0, 8.0), 2.0, if n == 0 { Color32::WHITE } else { t.rail_ink });
+    }
+    fill(at(24.0, 18.0, 34.0, 9.0), 4.5, t.field);
+    ball(61.0, 18.0, 9.0, t.button);
+    for n in 0..9 {
+        let (x, y) = (if (2..6).contains(&n) { 32.0 } else { 25.0 }, 34.0 + n as f32 * 15.0);
+        ball(x, y, 8.0, COLOURS[[2, 5, 4, 6, 3, 1, 0, 2, 4][n]]);
+        fill(at(x + 11.0, y + 2.0, [26.0, 22.0, 24.0, 18.0, 25.0, 20.0, 28.0, 21.0, 24.0][n], 4.0), 2.0, ink);
     }
     fill(at(82.0, 21.0, 60.0, 6.0), 3.0, ink);
     for n in 0..3 {

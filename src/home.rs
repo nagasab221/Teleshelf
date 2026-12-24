@@ -45,6 +45,8 @@ pub struct Settings {
     /// Minutes until the passcode is asked for again, 0 for never.
     pub lock_after: u32,
     pub size: (f32, f32),
+    /// How wide the column with the folders is.
+    pub side: f32,
     pub paused: bool,
     /// Of films, 0 to 100.
     pub volume: f64,
@@ -171,7 +173,7 @@ pub enum View {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { channel: 0, channel_title: String::new(), bot: String::new(), folder: home().join("Teleshelf"), folder_on: true, limits: Limits::default(), light: false, night: Theme::Night, day: Theme::Day, accent: 0, back: Back::Pattern, back_dim: 35, back_blur: false, changed: 0, look: Look::Chat, view: View::Chat, about: true, tray: true, autostart: true, menu: true, lock_after: 60, size: (1180.0, 760.0), paused: false, volume: 100.0, muted: false }
+        Settings { channel: 0, channel_title: String::new(), bot: String::new(), folder: home().join("Teleshelf"), folder_on: true, limits: Limits::default(), light: false, night: Theme::Night, day: Theme::Day, accent: 0, back: Back::Pattern, back_dim: 35, back_blur: false, changed: 0, look: Look::Chat, view: View::Chat, about: true, tray: true, autostart: true, menu: true, lock_after: 60, size: (1180.0, 760.0), side: 228.0, paused: false, volume: 100.0, muted: false }
     }
 }
 

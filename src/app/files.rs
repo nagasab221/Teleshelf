@@ -35,6 +35,32 @@ pub enum Page {
     Prefs,
 }
 
+/// What's under way.
+struct Doing {
+    head: String,
+    /// How far it is, if it isn't about files.
+    share: Option<f32>,
+    bad: bool,
+    /// It isn't about files: no connection, say.
+    trouble: bool,
+    ready: bool,
+    moves: bool,
+    /// Files only come, and none go.
+    down: bool,
+    left: usize,
+    failed: usize,
+    /// Files that are done.
+    gone: usize,
+    done: u64,
+    all: u64,
+}
+
+impl Doing {
+    fn share_of_all(&self) -> f32 {
+        if self.all > 0 { (self.done as f32 / self.all as f32).clamp(0.0, 1.0) } else { 0.0 }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Pile {
     Video,
@@ -384,11 +410,11 @@ impl Files {
         self.picking &= !self.sel.is_empty();
         let t = app.t;
 
-        let rail = Rect::from_min_max(full.min, pos2(full.left() + 68.0, full.bottom()));
+        let rail = Rect::from_min_max(full.min, pos2(full.left() + cloud::RAIL, full.bottom()));
         let list_w = if full.width() < 960.0 { 236.0 } else { 300.0 };
         let mut side = Rect::from_min_max(rail.right_top(), pos2(rail.right() + list_w, full.bottom()));
         if self.cloud {
-            side = Rect::from_min_size(full.min, vec2(if full.width() < 800.0 { 208.0 } else { cloud::SIDE }, full.height()));
+            side.max.x = rail.right() + cloud::side(app.set.side, full.width(), app.set.about);
         }
         let about = app.set.about && full.width() >= 1000.0 && !matches!(self.page, Page::Prefs | Page::Transfers) && self.search.is_empty();
         let mut main = Rect::from_min_max(side.right_top(), full.max);
@@ -399,12 +425,8 @@ impl Files {
         });
         let live = self.dialog.is_none() && self.viewer.is_none() && !self.drawer;
         let p = ui.painter().clone();
-        if self.cloud {
-            p.rect_filled(side, 0.0, if t.dark { t.rail } else { t.side });
-        } else {
-            p.rect_filled(rail, 0.0, t.rail);
-            p.rect_filled(side, 0.0, t.side);
-        }
+        p.rect_filled(rail, 0.0, t.rail);
+        p.rect_filled(side, 0.0, if self.cloud && t.dark { mix(t.side, t.rail, 0.5) } else { t.side });
         self.drop_on = None;
         ui.scope(|ui| {
             if !live {
@@ -413,7 +435,8 @@ impl Files {
             // Disabled things fade; behind a window they needn't.
             ui.style_mut().visuals.disabled_alpha = 1.0;
             if self.cloud {
-                self.places(app, &e, ui, side);
+                self.places(app, &e, ui, rail);
+                self.folders(app, &e, ui, side);
             } else {
                 self.rail(app, ui, rail);
                 self.side(app, &e, ui, side);
@@ -428,6 +451,9 @@ impl Files {
             }
             if let Some(r) = info {
                 self.about(app, &e, ui, r);
+            }
+            if self.cloud {
+                cloud::edge(app, ui, side);
             }
         });
         if t.dark {
@@ -1052,28 +1078,32 @@ impl Files {
         next
     }
 
-    /// What's under way, at the bottom. Returns where it begins.
-    fn strip(&mut self, app: &mut App, e: &Arc<Engine>, ui: &mut Ui, side: Rect) -> f32 {
-        let t = app.t;
+    /// What's under way, if anything is.
+    fn doing(&self, app: &App, e: &Arc<Engine>) -> Option<Doing> {
         let st = e.remote.status().borrow().clone();
         let waited = (st.paused_until - now()).max(0) / 1000;
         let failed = self.transfers.iter().filter(|x| matches!(x.state, Going2::Failed(_))).count();
         let left = self.transfers.len() - failed;
         let ready = e.is_ready();
         let problem = st.trouble.as_ref().map(|x| x.to_string()).or_else(|| if ready { None } else { e.restore_state().and_then(|r| r.problem) });
-        let speed = self.pace.map_or(0, |p| show::about(p.1));
-        let mut moves = false;
-        // What it's doing, how far that is if it isn't files, and whether it's bad.
-        let (head, share, bad): (String, Option<f32>, bool) = if let Some(p) = problem {
-            (p, None, true)
+        // With those that are done already.
+        let (n, whole) = e.batch();
+        let (done, all) = self.transfers.iter().filter(|x| !matches!(x.state, Going2::Failed(_))).fold((whole, whole), |a, x| (a.0 + x.done, a.1 + x.size));
+        let any = |up: bool| self.transfers.iter().any(|x| x.state == Going2::Now && (x.kind == Way::Up) == up);
+        let (up, down) = (any(true), any(false));
+        let mut d = Doing { head: String::new(), share: None, bad: false, trouble: false, ready, moves: false, down: down && !up, left, failed, gone: n as usize, done, all };
+        if let Some(p) = problem {
+            (d.head, d.bad, d.trouble) = (p, true, true);
         } else if st.offline {
-            ("No connection. Trying again…".into(), None, true)
+            (d.head, d.bad, d.trouble) = ("No connection. Trying again…".into(), true, true);
         } else if !ready {
             let r = e.restore_state().unwrap_or_default();
-            (if r.of > 0 { "Looking through the channel…".into() } else { "Connecting…".into() }, (r.of > 0).then(|| r.looked as f32 / r.of as f32), false)
+            d.head = if r.of > 0 { "Looking through the channel…".into() } else { "Connecting…".into() };
+            d.share = (r.of > 0).then(|| r.looked as f32 / r.of as f32);
+            d.trouble = true;
         } else if left > 0 {
-            let any = |up: bool| self.transfers.iter().any(|x| x.state == Going2::Now && (x.kind == Way::Up) == up);
-            let s = match (any(true), any(false)) {
+            d.moves = !app.set.paused;
+            d.head = match (up, down) {
                 _ if app.set.paused => "Paused".into(),
                 _ if waited > 3 => format!("Telegram asks to wait {waited} s"),
                 (true, false) => "Uploading".into(),
@@ -1081,23 +1111,46 @@ impl Files {
                 (true, true) => "Uploading and saving".into(),
                 _ => "Waiting".into(),
             };
-            moves = !app.set.paused;
-            (s, None, false)
         } else if failed > 0 {
-            (format!("{} couldn't go up", show::count(failed, "file", "files")), None, true)
+            (d.head, d.bad) = (format!("{} couldn't go up", show::count(failed, "file", "files")), true);
         } else {
-            return side.bottom();
-        };
-        let full = left > 0 && side.height() > 440.0;
-        let h = if full { 122.0 } else if share.is_some() || left > 0 { 48.0 } else { 36.0 };
+            return None;
+        }
+        Some(d)
+    }
+
+    /// What's under way, at the bottom. Returns where it begins.
+    fn strip(&mut self, app: &mut App, e: &Arc<Engine>, ui: &mut Ui, side: Rect) -> f32 {
+        let t = app.t;
+        let Some(d) = self.doing(app, e) else { return side.bottom() };
+        // The other look has a ring for it, and needs the room.
+        let full = d.left > 0 && side.height() > 440.0 && !self.cloud;
+        let h = if full { 122.0 } else if d.share.is_some() || d.left > 0 { 48.0 } else { 36.0 };
         let r = Rect::from_min_max(pos2(side.left(), side.bottom() - h), side.max);
         let q = ui.interact(r, EId::unique("transfers"), Sense::click());
         let on = self.page == Page::Transfers;
         ui.painter().rect_filled(r, 0.0, if on || q.hovered() { mix(t.strip, t.accent, 0.10) } else if t.dark { mix(t.side, t.rail, 0.35) } else { t.soft });
+        self.progress(app, e, ui, r, &d, full);
+        named(&q, if self.cloud { "What's wrong" } else { "Transfers" });
+        if q.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let q = if d.bad { q.on_hover_text(&d.head) } else { q };
+        if q.clicked() {
+            self.acts.push(Act::Page(if on { Page::Shelf } else { Page::Transfers }));
+        }
+        r.top()
+    }
+
+    /// The words and the bars for it: one for the file at hand and one for everything, if there's room.
+    fn progress(&mut self, app: &mut App, e: &Arc<Engine>, ui: &mut Ui, r: Rect, d: &Doing, full: bool) {
+        let t = app.t;
+        let speed = self.pace.map_or(0, |p| show::about(p.1));
+        let &Doing { left, failed, moves, done, all, .. } = d;
         let (x0, x1) = (r.left() + 14.0, r.right() - 14.0);
-        let y = r.top() + if h > 40.0 { 17.0 } else { 18.0 };
+        let y = r.top() + if r.height() > 40.0 { 17.0 } else { 18.0 };
         let mut end = x1;
-        if left > 0 && ready {
+        if left > 0 && d.ready {
             let (i, tip) = if app.set.paused { (Ic::Resume, "Go on") } else { (Ic::Pause, "Pause all") };
             if icon_button(ui, &t, Rect::from_center_size(pos2(x1 - 7.0, y), vec2(26.0, 26.0)), i, tip, t.sub).clicked() {
                 app.set.paused = !app.set.paused;
@@ -1110,12 +1163,9 @@ impl Files {
         if moves && speed > 1000 {
             end = text(p, pos2(end, y), Align2::RIGHT_CENTER, &format!("{}/s", show::size(speed)), 12.5, W::N, t.sub, 90.0).left() - 8.0;
         }
-        // With those that are done already.
-        let (n, whole) = e.batch();
-        let (done, all) = self.transfers.iter().filter(|x| !matches!(x.state, Going2::Failed(_))).fold((whole, whole), |a, x| (a.0 + x.done, a.1 + x.size));
-        let count = format!("{} of {}", show::number(n as usize), show::count(n as usize + left, "file", "files"));
-        let words = if left > 0 && !full && moves { count.clone() } else { head.clone() };
-        text(p, pos2(x0, y), Align2::LEFT_CENTER, &words, 13.0, if full { W::M } else { W::N }, if bad { t.warn } else { t.ink }, end - x0);
+        let count = format!("{} of {}", show::number(d.gone), show::count(d.gone + left, "file", "files"));
+        let words = if left > 0 && !full && moves { &count } else { &d.head };
+        text(p, pos2(x0, y), Align2::LEFT_CENTER, words, 13.0, if full { W::M } else { W::N }, if d.bad { t.warn } else { t.ink }, end - x0);
         // Moves on smoothly, as the numbers come in steps.
         let line = |key: EId, y: f32, share: f32| {
             let share = ui.ctx().animate_value_with_time(key, share.clamp(0.0, 1.0), 0.4);
@@ -1143,18 +1193,9 @@ impl Files {
             pair(r.top() + 108.0, &show::part_of(done, all), &wait, true);
         } else if left > 0 {
             line(EId::unique("all of them"), r.top() + 32.0, of(done, all));
-        } else if let Some(s) = share {
+        } else if let Some(s) = d.share {
             line(EId::unique("looking"), r.top() + 32.0, s);
         }
-        named(&q, "Transfers");
-        if q.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        let q = if bad { q.on_hover_text(&head) } else { q };
-        if q.clicked() {
-            self.acts.push(Act::Page(if on { Page::Shelf } else { Page::Transfers }));
-        }
-        r.top()
     }
 
     // ---- middle ----

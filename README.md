@@ -42,7 +42,7 @@ It takes about ten minutes. Each entry is checked at once.
 - **Deleted files** wait in the trash for 30 days.
 - **Back up a folder:** right-click it in Dolphin and choose *Back up this folder with Teleshelf*, or add it under *Backups* in the settings. New and changed files in it go up by themselves while Teleshelf runs. Deleting a file on the computer doesn't delete it from the shelf. Links and unfinished downloads are left out.
 - The folder and the right-click menu can be switched off, in the setup and in the settings.
-- **Looks:** under *Appearance* in the settings: two layouts, *Chat* (like Telegram) or *Cloud* (a tree of folders and cards), six themes, accent colours, and a background of your own.
+- **Looks:** under *Appearance* in the settings: two layouts, *Chat* (like Telegram) or *Cloud* (a column of folders, and files as cards), six themes, accent colours, and a background of your own.
 - **Two bars** at the bottom left show the file that's moving and everything together, with the speed and the time left. You can quit at any time: an upload goes on where it was.
 - **Files for other programs** are fetched whole first, with a progress bar, and then opened. Music and videos can start at once with *Play now*.
 - **Your picture** at the top of the menu and the settings: click it to choose one. It's kept on the shelf, encrypted, so your other devices show it too. JPEG, PNG or WebP, up to 20 MB, at least 160 × 160 pixels.
