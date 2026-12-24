@@ -11,7 +11,7 @@ use crate::engine::{Fit, fits};
 use crate::home::{Look, Home, Secrets, Settings};
 use crate::remote::Remote;
 use crate::tg::{Channel, Creds, Error, Patience, Tg, Trouble};
-use eframe::egui::{self, Align2, Id as EId, Key, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Id as EId, Key, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -712,55 +712,26 @@ impl Setup {
         self.was_wrong = wrong;
     }
 
+    /// Two ways on, like anywhere else: start, or log in.
     fn hello(&mut self, ui: &mut Ui, full: Rect, t: &Th) {
-        let w = 480.0;
-        let x = full.center().x - w / 2.0;
-        // The words above make room in a small window.
-        let y = (full.center().y - 264.0).max(full.top() + 14.0).min(full.bottom() - 548.0);
+        let w = 300.0_f32;
+        let c = full.center().x;
+        let mut y = (full.center().y - 206.0).max(full.top() + 14.0);
         let p = ui.painter().clone();
-        if y >= full.top() {
-            super::logo(ui, Rect::from_center_size(pos2(full.center().x, y + 38.0), vec2(76.0, 76.0)));
-        }
-        if y + 90.0 >= full.top() {
-            text(&p, pos2(full.center().x, y + 104.0), Align2::CENTER_CENTER, "Welcome to Teleshelf", 25.0, W::B, t.ink, w);
-        }
-        for (n, s) in ["Your files, encrypted, in a private Telegram channel of your own.", "You see them here and as a normal folder on your computer."].iter().enumerate() {
-            text(&p, pos2(full.center().x, y + 134.0 + n as f32 * 19.0), Align2::CENTER_CENTER, s, 13.5, W::N, t.sub, w + 60.0);
-        }
-        text(&p, pos2(full.center().x, y + 192.0), Align2::CENTER_CENTER, "Is this your first time?", 16.0, W::M, t.ink, w);
-        let mut y = y + 214.0;
-        for (way, i, c, a, b) in [
-            (Way::First, Ic::Book, COLOURS[0], "Yes, show me how", "Explains how it works and what to watch out for, then goes through every step with you. About 10 minutes."),
-            (Way::New, Ic::Plus, COLOURS[2], "No, make a new shelf", "Straight to the forms. The instructions are there if you want them."),
-            (Way::Login, Ic::Key, COLOURS[4], "No, log in", "You have a Teleshelf account. Your username and password are all you need."),
-            (Way::Back, Ic::Cloud, COLOURS[3], "No, bring back my files", "Without an account. You need your recovery key, a bot and your channel."),
-        ] {
-            if way == Way::Login && !account::there() {
-                continue;
-            }
-            let r = Rect::from_min_size(pos2(x, y), vec2(w, 68.0));
-            let q = ui.interact(r, EId::unique(("way", a)), Sense::click());
-            let h = ui.ctx().animate_bool_with_time(q.id, q.hovered() || q.has_focus(), 0.1);
-            let base = if t.dark { t.side } else { t.bg };
-            p.rect(r, 13.0, mix(base, t.accent, h * 0.10), Stroke::new(1.0, mix(if t.dark { t.side } else { t.line }, t.accent, h)), StrokeKind::Inside);
-            badge(&p, pos2(r.left() + 36.0, r.center().y), 40.0, c, i);
-            // Both together in the middle, however long the words are.
-            let g = line(&p, a, 14.0, W::M, t.ink, w - 110.0);
-            let two = para(&p, pos2(-9000.0, -9000.0), b, 12.0, W::N, t.sub, w - 108.0).height();
-            let top = r.center().y - (g.size().y + 1.0 + two) / 2.0;
-            p.galley(pos2(r.left() + 70.0, top), g.clone(), t.ink);
-            para(&p, pos2(r.left() + 70.0, top + g.size().y + 1.0), b, 12.0, W::N, t.sub, w - 108.0);
-            icon(&p, Ic::Next, pos2(r.right() - 20.0, r.center().y), 14.0, mix(t.sub, t.link, h));
-            named(&q, a);
-            if q.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if q.clicked() {
+        super::logo(ui, Rect::from_center_size(pos2(c, y + 38.0), vec2(76.0, 76.0)));
+        text(&p, pos2(c, y + 102.0), Align2::CENTER_CENTER, "Teleshelf", 25.0, W::B, t.ink, 400.0);
+        text(&p, pos2(c, y + 130.0), Align2::CENTER_CENTER, "Your files, encrypted, in your own private Telegram channel.", 13.5, W::N, t.sub, 560.0);
+        y += 160.0;
+        let back = if account::there() { (Way::Login, "Log in", "With your username and password") } else { (Way::Back, "Bring back my files", "With your recovery key") };
+        for (n, (way, label, about)) in [(Way::First, "Get started", "New here? Every step is explained, about 10 minutes"), back].into_iter().enumerate() {
+            let b = Rect::from_min_size(pos2(c - w / 2.0, y), vec2(w, 42.0));
+            if button_at(ui, t, b, label, if n == 0 { Kind::Main } else { Kind::Soft }, true).clicked() {
                 self.start(way);
             }
-            y += 76.0;
+            text(&p, pos2(c, b.bottom() + 13.0), Align2::CENTER_CENTER, about, 12.0, W::N, t.sub, 400.0);
+            y += 78.0;
         }
-        text(&p, pos2(full.center().x, y + 14.0), Align2::CENTER_CENTER, "Teleshelf is not made or approved by Telegram.", 12.0, W::N, t.sub, w);
+        text(&p, pos2(c, full.bottom() - 18.0), Align2::CENTER_CENTER, "Teleshelf is not made or approved by Telegram.", 12.0, W::N, t.sub, 500.0);
     }
 
     fn steps(&mut self, ui: &mut Ui, r: Rect, t: &Th) {
@@ -828,7 +799,15 @@ impl Setup {
                 return self.next();
             }
         }
-        let back = if self.at() == 0 { "Start over" } else { "Back" };
+        // The introduction can be left out.
+        if self.page == Page::How && self.way == Way::First {
+            let l = "Skip the introduction";
+            let w = wide(ui, l);
+            if button_at(ui, t, Rect::from_min_size(pos2(b.left() - 8.0 - w, b.top()), vec2(w, 34.0)), l, Kind::Link, true).clicked() {
+                return self.start(Way::New);
+            }
+        }
+        let back = "Back";
         let bw = wide(ui, back);
         if button_at(ui, t, Rect::from_min_size(pos2(r.left() + 16.0, b.top()), vec2(bw, 34.0)), back, Kind::Link, true).clicked() {
             match self.at() {
@@ -903,6 +882,11 @@ impl Setup {
                     }
                     f.y += 46.0;
                 });
+                let l = "No account? Use the recovery key instead";
+                if button_at(f.ui, &f.t, Rect::from_min_size(pos2(f.x - 14.0, f.y), vec2(wide(f.ui, l), 30.0)), l, Kind::Link, !self.busy).clicked() {
+                    self.start(Way::Back);
+                }
+                f.y += 40.0;
             }
             Page::Account => {
                 f.title("An account, if you like");
@@ -1311,7 +1295,7 @@ async fn look(tg: &Arc<Tg>, id: i64) -> Result<(Channel, bool), Error> {
 fn save_key(rt: &tokio::runtime::Handle, post: Post, key: String, channel: String) {
     rt.spawn(async move {
         let Some(f) = rfd::AsyncFileDialog::new().set_title("Save the recovery key").set_file_name("Teleshelf recovery key.txt").save_file().await else { return };
-        let words = format!("Teleshelf recovery key\n\n{key}\n\nIt opens the files in the Telegram channel \"{channel}\".\n\nTo get them back on another computer: install Teleshelf, choose \"No, bring back\nmy files\", make a bot an admin of that channel, and enter this key.\n\nKeep this somewhere safe. Nobody can replace it.\n");
+        let words = format!("Teleshelf recovery key\n\n{key}\n\nIt opens the files in the Telegram channel \"{channel}\".\n\nTo get them back on another computer: install Teleshelf, press \"Log in\", then\n\"Use the recovery key instead\". Make a bot an admin of that channel, and enter\nthis key.\n\nKeep this somewhere safe. Nobody can replace it.\n");
         let p = f.path().to_path_buf();
         let r = crate::home::write_private(&p, words.as_bytes()).map(|_| p).map_err(|e| e.to_string());
         post.send(Msg::Setup(News::Saved(r)));

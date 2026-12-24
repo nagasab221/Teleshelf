@@ -238,10 +238,10 @@ pub fn daily(f: &mut Flow) {
 pub fn elsewhere(f: &mut Flow) {
     f.words("Your shelf isn't tied to this computer. To open it on another one, after a new installation, or when this computer breaks:", f.t.sub);
     if crate::account::there() {
-        f.step(1, "**With an account:** install Teleshelf there, choose **No, log in**, and enter your username and password. That's all.", None);
+        f.step(1, "**With an account:** install Teleshelf there, press **Log in**, and enter your username and password. That's all.", None);
         f.words("Without one:", f.t.sub);
     }
-    f.step(1, "Install Teleshelf there and choose **No, bring back my files**.", None);
+    f.step(1, "Install Teleshelf there, press **Log in**, then **Use the recovery key instead**.", None);
     f.step(2, "Enter your API ID and hash and a bot token. They can be new ones: the files don't depend on them.", None);
     f.step(3, "Make the bot an admin of **the same channel**.", None);
     f.step(4, "Enter your **recovery key**. All folders and files come back within minutes, and each file is fetched when you open it.", None);

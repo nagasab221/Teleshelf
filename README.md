@@ -23,7 +23,7 @@ The **recovery key** you get during setup is the only way to open your files on 
 
 ## Set up
 
-Teleshelf asks whether it's your first time and then shows every step. In short, you need:
+Press *Get started* and Teleshelf shows every step. In short, you need:
 
 | What | Where |
 |---|---|
@@ -48,9 +48,9 @@ It takes about ten minutes. Each entry is checked at once.
 
 ## On a new computer, or if the bot is banned
 
-With an account: install Teleshelf, choose *No, log in*, and enter your username and password.
+With an account: install Teleshelf, press *Log in*, and enter your username and password.
 
-Without one: install Teleshelf, choose *No, bring back my files*, enter an API ID, hash and bot token (new ones are fine), make the bot an admin of the same channel, and enter your recovery key. Folders and names are back within minutes, and files are fetched when you open them.
+Without one: install Teleshelf, press *Log in*, then *Use the recovery key instead*, enter an API ID, hash and bot token (new ones are fine), make the bot an admin of the same channel, and enter your recovery key. Folders and names are back within minutes, and files are fetched when you open them.
 
 If Teleshelf itself doesn't work any more but you can still open the channel: download the parts in Telegram and use *Unlock parts you downloaded yourself* in the settings. The recovery key is all it needs.
 
