@@ -22,6 +22,9 @@ const PATIENCE_OFFLINE: Duration = Duration::from_secs(12);
 /// each time it's opened, and all of that would add up.
 const PATIENCE_LOST: Duration = Duration::from_secs(1);
 
+/// How long one read may gather.
+const ENOUGH: Duration = Duration::from_secs(20);
+
 /// What to say where it isn't installed.
 pub const MISSING: &str = "The folder needs WinFsp, a small free program. Install it from winfsp.dev, then turn the folder on again.";
 
@@ -530,9 +533,27 @@ impl FileSystemInterface for Fs {
         if run >= 2 {
             s.e.ahead(id, end / BLOCK_PLAIN as u64, run.clamp(3, 12));
         }
-        let b = s.rt.block_on(s.e.read(id, offset, to.len(), s.patience())).map_err(|e| s.status(e))?;
-        let n = b.len().min(to.len());
-        to[..n].copy_from_slice(&b[..n]);
+        // Some ask for all of a large file at once. On a slow line that takes
+        // longer than Windows waits, so after a while they get what's here:
+        // everybody asks again for the rest.
+        let began = Instant::now();
+        let mut n = 0;
+        while n < to.len() && (n == 0 || began.elapsed() < ENOUGH) {
+            let some = (to.len() - n).min(4 * BLOCK_PLAIN);
+            let wait = s.patience();
+            // Whoever asked for the same before may be more patient.
+            let r = s.rt.block_on(async { tokio::time::timeout(wait + Duration::from_secs(1), s.e.read(id, offset + n as u64, some, wait)).await }).unwrap_or(Err(ReadError::Offline));
+            match r {
+                Ok(b) if b.is_empty() => break,
+                Ok(b) => {
+                    let k = b.len().min(some);
+                    to[n..n + k].copy_from_slice(&b[..k]);
+                    n += k;
+                }
+                Err(e) if n == 0 => return Err(s.status(e)),
+                Err(_) => break,
+            }
+        }
         if n == 0 && !to.is_empty() { Err(STATUS_END_OF_FILE) } else { Ok(n) }
     }
 

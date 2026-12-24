@@ -293,40 +293,43 @@ impl Engine {
     /// it from. It can't be written to, so that nobody works on it in vain.
     /// Those from before go, unless they're still open.
     pub async fn hand_out(&self, id: Id, dir: PathBuf) -> Result<PathBuf, String> {
+        let name = self.look(|ix| ix.get(id).map(|i| i.name.clone())).ok_or("it's gone")?;
         self.bring(id, |_| {}).await.map_err(|e| e.to_string())?;
-        let (name, c) = (self.look(|ix| ix.get(id).map(|i| i.name.clone())), self.content(id));
-        let (Some(name), Some(c)) = (name, c) else { return Err("it's gone".into()) };
-        let from = match self.original(id) {
-            Some(p) => p,
-            None => {
-                let _ = self.cache.get(c.sid, c.size);
-                self.cache.path(c.sid)
-            }
-        };
+        let disk = |e: std::io::Error| super::up::plain(&e);
+        let to = dir.join(&Id::new().hex()[..8]);
+        let p = to.join(&*crate::os::disk_name(&name));
         tokio::task::spawn_blocking(move || {
-            let writable = |p: &Path, on: bool| {
-                if let Ok(m) = std::fs::metadata(p) {
-                    let mut r = m.permissions();
-                    #[allow(clippy::permissions_set_readonly_false)]
-                    r.set_readonly(!on);
-                    let _ = std::fs::set_permissions(p, r);
-                }
-            };
             for d in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
                 for f in std::fs::read_dir(d.path()).into_iter().flatten().flatten() {
-                    writable(&f.path(), true);
+                    if let Ok(m) = f.metadata() {
+                        let mut r = m.permissions();
+                        #[allow(clippy::permissions_set_readonly_false)]
+                        r.set_readonly(false);
+                        let _ = std::fs::set_permissions(f.path(), r);
+                    }
                     let _ = std::fs::remove_file(f.path());
                 }
                 let _ = std::fs::remove_dir(d.path());
             }
-            let to = dir.join(&Id::new().hex()[..8]);
-            let p = to.join(&*crate::os::disk_name(&name));
-            std::fs::create_dir_all(&to).and_then(|_| std::fs::copy(&from, &p)).map_err(|e| super::up::plain(&e))?;
-            writable(&p, false);
-            Ok(p)
         })
         .await
-        .expect("copying doesn't panic")
+        .expect("tidying doesn't panic");
+        std::fs::create_dir_all(&to).map_err(disk)?;
+        let f = File::create(&p).map_err(disk)?;
+        // Read like any other time, as what was here a moment ago may not be.
+        let mut at = 0;
+        loop {
+            let b = self.read(id, at, 8 * BLOCK_PLAIN, Duration::from_secs(90)).await.map_err(|e| e.to_string())?;
+            if b.is_empty() {
+                break;
+            }
+            f.write_all_at(&b, at).map_err(disk)?;
+            at += b.len() as u64;
+        }
+        let mut r = f.metadata().map_err(disk)?.permissions();
+        r.set_readonly(true);
+        let _ = f.set_permissions(r);
+        Ok(p)
     }
 
     /// Brings a whole file here because someone's waiting for it, and tells

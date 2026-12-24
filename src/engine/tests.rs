@@ -1275,6 +1275,7 @@ async fn other_programs_get_a_copy_where_theres_no_folder() {
     a.e.go_up.notify_waiters();
     a.all_up().await;
     let odd = a.e.add_bytes(Id::ROOT, "..\\..\\a:b?.txt", b"odd").unwrap();
+    until("closing", || a.e.work(odd).is_none()).await;
     a.all_up().await;
     without(&[&p]);
     let ids = [a.e.look(|ix| ix.find("Report.pdf")).unwrap(), odd];
@@ -1298,14 +1299,17 @@ async fn saved_copies_stay_in_their_folder() {
     let a = pc(&w.fake, &w.key);
     let names = ["..\\..\\up.bat", "C:\\Windows\\x", "a:hidden", "nul", "CON.txt", "end.", "same.txt", "SAME.txt"];
     let dir = a.e.new_folder(Id::ROOT, "..\\out").unwrap();
-    for n in names {
-        a.e.add_bytes(dir, n, n.as_bytes()).unwrap();
-    }
+    let ids: Vec<Id> = names.iter().map(|n| a.e.add_bytes(dir, n, n.as_bytes()).unwrap()).collect();
+    until("closing", || ids.iter().all(|id| a.e.work(*id).is_none())).await;
     a.all_up().await;
     let to = w.files.path().join("deep/er/chosen");
     std::fs::create_dir_all(&to).unwrap();
     a.e.save_copies(&[dir], &to);
-    until("saving", || a.e.transfers().is_empty()).await;
+    let began = Instant::now();
+    while !a.e.transfers().is_empty() {
+        assert!(began.elapsed() < Duration::from_secs(20), "{:?}", a.e.transfers().iter().map(|t| format!("{:?}", t.state)).collect::<Vec<_>>());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let mut got = vec![];
     let mut left = vec![w.files.path().to_path_buf()];
     while let Some(d) = left.pop() {
