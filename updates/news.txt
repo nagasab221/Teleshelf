@@ -1,3 +1,6 @@
+0.2.1
+- The guide says what closing the window does with your settings.
+
 0.2.0
 - Teleshelf finds new versions by itself, and puts them in place when you press Update.
 - Files that are still where you added them from open from there, without downloading them.

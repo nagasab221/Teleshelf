@@ -447,7 +447,7 @@ impl Dialog {
                 u.set_clip_rect(area);
                 let o = egui::ScrollArea::vertical().id_salt(("guide", *page)).auto_shrink(false).show(&mut u, |ui| {
                     let top = ui.min_rect().min;
-                    let mut f = super::guide::Flow { cloud: app.set.look == crate::home::Look::Cloud, folder: app.set.folder_on, x: c.left(), w: c.width() - 6.0, y: top.y + 18.0, t: Th { side: t.page(), line: t.page(), ..t }, ui };
+                    let mut f = super::guide::Flow { cloud: app.set.look == crate::home::Look::Cloud, folder: app.set.folder_on, tray: app.set.tray, x: c.left(), w: c.width() - 6.0, y: top.y + 18.0, t: Th { side: t.page(), line: t.page(), ..t }, ui };
                     super::guide::PAGES[*page].1(&mut f);
                     let end = f.y + 8.0;
                     ui.allocate_rect(Rect::from_min_max(top, pos2(top.x + 10.0, end)), Sense::hover());

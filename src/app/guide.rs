@@ -12,6 +12,8 @@ pub struct Flow<'a> {
     /// Which look is on, and whether there's a folder: it's explained as it is.
     pub cloud: bool,
     pub folder: bool,
+    /// Whether it stays in the panel when the window is closed.
+    pub tray: bool,
     pub x: f32,
     pub w: f32,
     pub y: f32,
@@ -244,7 +246,12 @@ pub fn daily(f: &mut Flow) {
     f.point(Ic::Photo, COLOURS[2], "Photos and videos", "They're all together under **Photos** and **Videos**, with favourites and albums, and the calendar at the top goes to a month. Videos play right here. For large ones a small 720p version is made, which starts at once on any line; **Original** switches to the full one.");
     f.point(Ic::Pack, COLOURS[3], "Making room", "Under **Storage** in the settings, Teleshelf checks which files in a folder of this PC are safe on the shelf and could be deleted here, and finds files that are on the shelf more than once.");
     f.point(Ic::Lock, COLOURS[2], "A passcode", "Set one in the settings if others use this computer. Teleshelf asks for it when it starts and after a while without use, and **Ctrl+L** locks it at once. Forgot it? Your account or the recovery key gets you back in.");
-    f.point(Ic::Dots, COLOURS[5], "Closing the window", "Teleshelf keeps running, with an icon in the panel, so that uploads finish and the folder stays there. Quit it from the icon's menu or with **Ctrl+Q**.");
+    let shut = if f.tray {
+        "Teleshelf keeps running, with an icon in the panel, so that uploads finish. Quit it from the icon's menu or with **Ctrl+Q**."
+    } else {
+        "Teleshelf quits, and uploads go on when you open it again. **Keep running when the window is closed** in the settings lets them finish."
+    };
+    f.point(Ic::Dots, COLOURS[5], "Closing the window", shut);
     if crate::update::possible() {
         f.point(Ic::Down, COLOURS[2], "Updates", "When a new version is out, a card appears on the left. **Update** fetches it and starts Teleshelf again; uploads go on where they were.");
     }
