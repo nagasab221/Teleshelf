@@ -520,6 +520,7 @@ impl Files {
                 self.rail(app, ui, rail);
                 self.side(app, &e, ui, side);
             }
+            self.face.texture(app, &e, ui.ctx());
             if self.page == Page::Prefs {
                 let mut prefs = std::mem::take(&mut self.prefs);
                 prefs.draw(app, &e, ui, main, &mut super::prefs::Around { face: &mut self.face, dialog: &mut self.dialog, pics: &mut self.pics, back: &mut self.back, acts: &mut self.acts });

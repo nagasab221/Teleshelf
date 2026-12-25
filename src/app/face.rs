@@ -46,7 +46,9 @@ impl Face {
         *self = Face::default();
     }
 
-    fn texture(&mut self, app: &App, e: &Arc<Engine>, ctx: &egui::Context) -> Option<&TextureHandle> {
+    /// Asks for it if need be. Done from the start and not only where it's
+    /// shown, or it would come when the menu is open already.
+    pub fn texture(&mut self, app: &App, e: &Arc<Engine>, ctx: &egui::Context) -> Option<&TextureHandle> {
         let want = e.face();
         if want != self.now {
             *self = Face::default();

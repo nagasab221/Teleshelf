@@ -4,6 +4,8 @@
 mod backup;
 mod check;
 mod down;
+#[cfg(test)]
+pub(crate) use down::join_all;
 mod list;
 mod origin;
 mod own;

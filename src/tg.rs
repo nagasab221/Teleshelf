@@ -296,6 +296,7 @@ pub struct Tg {
     channel: Mutex<Option<(i64, i64)>>,
     spare: Mutex<Option<(i64, i64)>>,
     docs: Mutex<HashMap<i32, Doc>>,
+    lookups: Lookups,
     /// Which kinds of requests have to wait, and until when.
     gates: Mutex<HashMap<u32, Instant>>,
     status: watch::Sender<Status>,
@@ -316,6 +317,53 @@ struct Letter {
     caption: String,
     random: i64,
     done: oneshot::Sender<Result<Message>>,
+}
+
+/// Telegram only answers so many questions about messages, however much is in
+/// each, and then wants a pause of up to a minute in which nothing opens. A
+/// screen full of previews is enough for that. So only one question is on its
+/// way at a time, about everything that was wanted meanwhile, and about the
+/// messages around it: what's next to it will be looked at next.
+#[derive(Default)]
+struct Lookups {
+    wanted: Mutex<Vec<i32>>,
+    turn: tokio::sync::Mutex<()>,
+}
+
+/// How many messages one question is about. Telegram takes 100.
+const TOGETHER: usize = 60;
+
+impl Lookups {
+    /// `known` tells what's known of a message, `ask` finds out about many.
+    async fn one<T>(&self, msg: i32, patience: Patience, top: impl Fn() -> i32, known: impl Fn(i32) -> Option<T>, ask: impl AsyncFnOnce(Vec<i32>) -> Result<()>) -> Result<Option<T>> {
+        self.wanted.lock().push(msg);
+        let _turn = match patience {
+            Patience::Endless => self.turn.lock().await,
+            Patience::For(d) => tokio::time::timeout(d, self.turn.lock()).await.map_err(|_| Error::Offline("others are waiting too".into()))?,
+        };
+        // Whoever went before may have asked for it as well.
+        if let Some(x) = known(msg) {
+            return Ok(Some(x));
+        }
+        let mut ids = vec![msg];
+        let add = |ids: &mut Vec<i32>, n: i32| {
+            if ids.len() < TOGETHER && n > 0 && !ids.contains(&n) && known(n).is_none() {
+                ids.push(n);
+            }
+        };
+        // Those that don't fit find out for themselves when it's their turn.
+        std::mem::take(&mut *self.wanted.lock()).into_iter().for_each(|n| add(&mut ids, n));
+        // Nothing newer than what was seen: that's for the scan to find.
+        let top = top().max(msg);
+        for by in 1..=TOGETHER as i32 {
+            add(&mut ids, msg - by);
+            if msg + by <= top {
+                add(&mut ids, msg + by);
+            }
+        }
+        ask(ids).await?;
+        Ok(known(msg))
+    }
 }
 
 /// Connections for moving files. One alone carries about a third of what four
@@ -354,6 +402,7 @@ impl Tg {
             channel: Mutex::new(None),
             spare: Mutex::new(None),
             docs: Default::default(),
+            lookups: Default::default(),
             gates: Default::default(),
             status: watch::channel(Status::default()).0,
             heard: Mutex::new(Some(rx)),
@@ -1189,7 +1238,9 @@ impl Tg {
 
     async fn fetch_doc(&self, msg: i32, patience: Patience) -> Result<Doc> {
         self.docs.lock().remove(&msg);
-        match self.messages(&[msg], patience).await?.pop().and_then(|m| m.doc) {
+        let known = |id| self.docs.lock().get(&id).cloned();
+        let ask = async |ids: Vec<i32>| self.messages(&ids, patience).await.map(|_| ());
+        match self.lookups.one(msg, patience, || self.top.load(Relaxed), known, ask).await? {
             Some(d) => Ok(d),
             None => Err(Error::Odd(format!("message {msg} is no longer in the channel"))),
         }
@@ -1234,6 +1285,7 @@ fn aligned_len(len: usize) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::join_all;
     use tl::{Deserializable, Serializable};
 
     fn message(media: e::MessageMedia, passed_on: Option<i32>) -> Message {
@@ -1247,6 +1299,34 @@ mod tests {
     }
     fn size(kind: &str, w: i32, h: i32, size: i32) -> e::PhotoSize {
         t::PhotoSize { r#type: kind.into(), w, h, size }.into()
+    }
+
+    #[tokio::test]
+    async fn many_lookups_are_few_questions() {
+        let (l, docs, asked) = (Lookups::default(), Mutex::new(HashMap::new()), Mutex::new(vec![]));
+        // 70 is gone from the channel, and nothing above 300 was seen yet.
+        let find = async |id| {
+            let ask = async |ids: Vec<i32>| {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                docs.lock().extend(ids.iter().filter(|n| **n != 70).map(|n| (*n, *n)));
+                asked.lock().push(ids);
+                Ok(())
+            };
+            l.one(id, Patience::Endless, || 300, |n| docs.lock().get(&n).copied(), ask).await.unwrap()
+        };
+        let got = join_all((0..45).map(|n| find(300 - n)).collect()).await;
+        assert_eq!(got, (0..45).map(|n| Some(300 - n)).collect::<Vec<_>>());
+        assert!(asked.lock().len() <= 2, "{:?}", asked.lock());
+        // Far apart, they still go together.
+        asked.lock().clear();
+        assert_eq!(join_all([5, 70, 120, 180].map(&find).into()).await, [Some(5), None, Some(120), Some(180)]);
+        assert!(asked.lock().len() <= 2, "{:?}", asked.lock());
+        assert!(asked.lock().iter().all(|a| a.len() <= TOGETHER && a.iter().all(|n| (1..=300).contains(n))));
+
+        // Nobody waits longer than they want to because of somebody else.
+        let _turn = l.turn.lock().await;
+        let r = l.one(9, Patience::For(Duration::from_millis(30)), || 300, |_| None::<i32>, async |_| Ok(())).await;
+        assert!(matches!(r, Err(Error::Offline(_))));
     }
 
     #[test]

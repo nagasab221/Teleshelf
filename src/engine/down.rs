@@ -782,7 +782,7 @@ pub(super) async fn each_block<F: Future<Output = Result<(), ReadError>>>(blocks
     }
 }
 
-async fn join_all<F: Future>(all: Vec<F>) -> Vec<F::Output> {
+pub(crate) async fn join_all<F: Future>(all: Vec<F>) -> Vec<F::Output> {
     let mut all: Vec<_> = all.into_iter().map(|f| (Box::pin(f), None)).collect();
     std::future::poll_fn(|cx| {
         let mut waiting = false;
