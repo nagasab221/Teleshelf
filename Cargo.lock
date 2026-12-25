@@ -3860,6 +3860,7 @@ dependencies = [
  "winfsp_wrs_build",
  "winresource",
  "wl-clipboard-rs",
+ "zbus 6.8.0",
  "zeroize",
  "zstd",
 ]

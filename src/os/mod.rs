@@ -13,6 +13,26 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
+/// Why the password store doesn't give out the keys, where the person can do
+/// something about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shut {
+    /// It asked for its password and didn't get it.
+    Locked,
+    /// None is running, and none could be started.
+    Missing,
+}
+
+impl std::fmt::Display for Shut {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            Shut::Locked => "the password store is locked",
+            Shut::Missing => "no password store is running",
+        })
+    }
+}
+impl std::error::Error for Shut {}
+
 /// A moment on the clock on the wall.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Clock {

@@ -33,6 +33,7 @@ use crate::mount::Mount;
 use crate::passcode::{Kept, Lock, Sealed};
 use crate::single::{Door, Wish};
 use crate::tg::Tg;
+use crate::os::Shut;
 use eframe::egui::{self, Context};
 use parking_lot::Mutex;
 use std::cell::RefCell;
@@ -58,6 +59,8 @@ pub enum Msg {
     Passcode(Result<Option<Lock>, String>),
     /// Asked for in the panel.
     Lock,
+    /// The password store is about to ask for its password.
+    Asks,
     Mounted(Result<(Mount, Option<PathBuf>), String>),
     /// Files were chosen, to be added to a folder.
     Picked(Id, Vec<PathBuf>),
@@ -140,10 +143,18 @@ struct Shelf {
 
 enum Screen {
     Opening,
+    /// The password store asks for its password. With how often that was drawn.
+    Asking(u8),
     /// The secrets can't be reached.
-    Stuck(String),
+    Stuck(Stuck),
     Setup(Box<setup::Setup>),
     Main(Box<files::Files>),
+}
+
+enum Stuck {
+    /// The person can do something about it.
+    Shut(Shut),
+    Other(String),
 }
 
 enum Next {
@@ -169,6 +180,12 @@ pub struct App {
     /// that the time the computer sleeps counts.
     used: SystemTime,
     next: Option<Next>,
+    /// There's a window.
+    in_sight: bool,
+    /// The person can read what the password store is going to ask for.
+    told: Arc<tokio::sync::Notify>,
+    /// The window made way for the one of the password store.
+    aside: bool,
     tray: Option<tray::Tray>,
     toast: Option<Toast>,
     waiting: Vec<PathBuf>,
@@ -220,6 +237,9 @@ pub fn run(home: Home, rt: &tokio::runtime::Runtime, door: Door, wish: Wish, hid
         gfx: None,
         used: SystemTime::now(),
         next: None,
+        in_sight: false,
+        told: Default::default(),
+        aside: false,
         tray,
         toast: None,
         waiting: vec![],
@@ -242,14 +262,15 @@ pub fn run(home: Home, rt: &tokio::runtime::Runtime, door: Door, wish: Wish, hid
             app.say(format!("Teleshelf is now version {}", crate::update::VERSION));
         }
     }
+    // Without a way back, it can't stay out of sight.
+    let mut open = !hidden || app.tray.is_none() || app.set.channel == 0;
+    app.in_sight = open;
     app.open_shelf();
     match wish {
         Wish::Add(l) => app.waiting = l,
         Wish::Backup(l) => app.to_back_up = l,
         _ => {}
     }
-    // Without a way back, it can't stay out of sight.
-    let mut open = !hidden || app.tray.is_none() || app.set.channel == 0;
     let app = Rc::new(RefCell::new(app));
     let mut result = Ok(());
     loop {
@@ -345,6 +366,7 @@ impl App {
         theme::style(ctx, &self.t);
         ctx.options_mut(|o| o.zoom_with_keyboard = true);
         self.next = None;
+        (self.in_sight, self.aside) = (true, false);
         self.dnd_tried = false;
         if let Screen::Main(f) = &mut self.screen {
             f.new_window();
@@ -354,12 +376,13 @@ impl App {
 
     fn detach(&mut self) -> Next {
         *self.window.lock() = None;
+        self.in_sight = false;
         #[cfg(target_os = "linux")]
         {
             self.dnd = None;
         }
         self.save();
-        self.next.take().unwrap_or(if self.set.tray && self.tray.is_some() && (self.shelf.is_some() || self.lock.is_some()) { Next::Hide } else { Next::Quit })
+        self.next.take().unwrap_or(if self.set.tray && self.tray.is_some() && (self.shelf.is_some() || self.lock.is_some() || matches!(self.screen, Screen::Asking(_))) { Next::Hide } else { Next::Quit })
     }
 
     fn save(&mut self) {
@@ -445,6 +468,9 @@ impl App {
             if matches!(self.screen, Screen::Stuck(_) | Screen::Setup(_)) {
                 return true;
             }
+            if self.aside && !matches!(self.screen, Screen::Asking(_)) {
+                return true;
+            }
             if self.renew.restart {
                 return false;
             }
@@ -506,8 +532,17 @@ impl App {
         self.screen = Screen::Opening;
         let (home, post) = (self.home.clone(), self.post.clone());
         let set = self.set.clone();
+        let (in_sight, told) = (self.in_sight, self.told.clone());
         self.rt.spawn(async move {
-            post.send(match home.secrets().await {
+            // The window of the password store has to come after this one, or
+            // it's behind it.
+            let asks = async {
+                post.send(Msg::Asks);
+                if in_sight {
+                    let _ = tokio::time::timeout(Duration::from_secs(5), told.notified()).await;
+                }
+            };
+            post.send(match home.secrets(asks).await {
                 Ok(Some(Kept::Open(s))) => Msg::Opened(opened(&home, &set, s)),
                 Ok(Some(Kept::Locked(s))) => Msg::Sealed(Box::new(s)),
                 Ok(None) => Msg::Opened(Ok(None)),
@@ -758,7 +793,12 @@ impl App {
                 s.begin_again();
                 self.screen = Screen::Setup(Box::new(s));
             }
-            Msg::Opened(Err(e)) => self.screen = Screen::Stuck(format!("{e:#}")),
+            Msg::Opened(Err(e)) => self.screen = Screen::Stuck(e.downcast_ref().map_or_else(|| Stuck::Other(format!("{e:#}")), |s| Stuck::Shut(*s))),
+            Msg::Asks => {
+                if matches!(self.screen, Screen::Opening) {
+                    self.screen = Screen::Asking(0);
+                }
+            }
             Msg::Mounted(r) => {
                 let Some(s) = &mut self.shelf else { return };
                 match r {
@@ -832,7 +872,10 @@ impl App {
                 Screen::Setup(x) => x.parts_done(s),
                 _ => {}
             }
-            Msg::Sealed(s) => self.lock = Some(lock::Locked::at_start(*s)),
+            Msg::Sealed(s) => {
+                self.screen = Screen::Opening;
+                self.lock = Some(lock::Locked::at_start(*s));
+            }
             Msg::Unlocked(Ok(s)) if self.lock.is_some() => self.unlock(*s),
             Msg::Unlocked(Err(e)) => {
                 if let Some(l) = &mut self.lock {
@@ -1091,7 +1134,9 @@ impl App {
                 Screen::Setup(s) => s.place(),
                 Screen::Main(f) => format!("Main {} {}", if self.shelf.as_ref().is_some_and(|s| s.engine.is_ready()) { "ready" } else { "" }, f.says()),
                 Screen::Opening => "Opening".into(),
-                Screen::Stuck(w) => format!("Stuck {w}"),
+                Screen::Asking(_) => "Asking".into(),
+                Screen::Stuck(Stuck::Shut(s)) => format!("Stuck {s}"),
+                Screen::Stuck(Stuck::Other(w)) => format!("Stuck {w}"),
             };
         }
         // The things that change by themselves: speeds, times.
@@ -1104,7 +1149,35 @@ impl App {
             Screen::Opening => {
                 theme::text(ui.painter(), full.center(), egui::Align2::CENTER_CENTER, "Opening your shelf…", 14.0, theme::W::N, self.t.sub, 400.0);
             }
-            Screen::Stuck(why) => self.stuck(ui, full, why),
+            Screen::Asking(drawn) => {
+                *drawn = drawn.saturating_add(1);
+                match *drawn {
+                    // It's on the screen a little after it was drawn.
+                    0..20 => ui.ctx().request_repaint(),
+                    20 => self.told.notify_one(),
+                    _ => {}
+                }
+                let text = "Your shelf's keys are in this computer's password store, and it's locked. Type its password in the small window that opens. On KDE that's the password of KDE Wallet.\n\nIs that window hidden behind this one?";
+                // Above the middle, where that window comes up.
+                let top = full.with_max_y((full.top() + 270.0).min(full.bottom()));
+                if self.notice(ui, top, "Type your password to open your shelf", text, Some("Bring it to the front")) {
+                    // This one comes back when that's settled.
+                    self.aside = true;
+                    self.next = Some(Next::Hide);
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            Screen::Stuck(why) => {
+                let (title, text, button) = match why {
+                    Stuck::Shut(Shut::Locked) => ("Your password store is locked", "Teleshelf needs the keys in it to open your shelf. Press Unlock, then type the store's password in the window that opens. On KDE that's the password of KDE Wallet.".into(), "Unlock"),
+                    Stuck::Shut(Shut::Missing) => ("Your password store isn't running", "Your shelf's keys are in this computer's password store, for example KDE Wallet, GNOME Keyring or KeePassXC. Start it, then try again.".into(), "Try again"),
+                    Stuck::Other(why) => ("Teleshelf can't open your shelf", format!("Either the keys in this computer's password store or the files in Teleshelf's folder can't be read. Try again, or start the computer again if that doesn't help.\n\n{why}"), "Try again"),
+                };
+                if self.notice(ui, full, title, &text, Some(button)) {
+                    // What's shown next is up to that.
+                    return self.open_shelf();
+                }
+            }
             Screen::Setup(s) => {
                 s.draw(ui, full, &self.t, &self.rt, &self.post, &self.home);
                 if s.light == self.t.dark {
@@ -1120,16 +1193,16 @@ impl App {
         }
     }
 
-    fn stuck(&mut self, ui: &mut egui::Ui, full: egui::Rect, why: &str) {
+    /// Something the person has to know or do before there's a shelf to show.
+    /// True if the button was pressed.
+    fn notice(&self, ui: &mut egui::Ui, full: egui::Rect, title: &str, text: &str, button: Option<&str>) -> bool {
         use egui::{Align2, Rect, vec2};
         let c = full.center();
+        let w = (full.width() - 60.0).min(460.0);
         theme::icon(ui.painter(), theme::Ic::Key, c - vec2(0.0, 110.0), 44.0, self.t.sub);
-        theme::text(ui.painter(), c - vec2(0.0, 62.0), Align2::CENTER_CENTER, "Teleshelf can't open your shelf", 19.0, theme::W::B, self.t.ink, 600.0);
-        let r = Rect::from_center_size(c - vec2(0.0, 10.0), vec2(460.0, 60.0));
-        theme::para(ui.painter(), r.min, &format!("Your keys are in the system's password store, or the files in Teleshelf's folder can't be read.\n{why}"), 13.0, theme::W::N, self.t.sub, 460.0);
-        if widgets::button_at(ui, &self.t, Rect::from_center_size(c + vec2(0.0, 74.0), vec2(150.0, 36.0)), "Try again", widgets::Kind::Main, true).clicked() {
-            self.open_shelf();
-        }
+        theme::text(ui.painter(), c - vec2(0.0, 62.0), Align2::CENTER_CENTER, title, 19.0, theme::W::B, self.t.ink, w + 40.0);
+        let r = theme::para(ui.painter(), c - vec2(w / 2.0, 36.0), text, 13.0, theme::W::N, self.t.sub, w);
+        button.is_some_and(|b| widgets::button_at(ui, &self.t, Rect::from_center_size(egui::pos2(c.x, r.bottom() + 36.0), vec2(150.0, 36.0)), b, widgets::Kind::Main, true).clicked())
     }
 
     fn draw_toast(&mut self, ui: &mut egui::Ui, full: egui::Rect) {

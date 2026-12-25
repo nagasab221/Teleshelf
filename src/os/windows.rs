@@ -870,7 +870,8 @@ pub mod store {
         wide(format!("Teleshelf/{name}"))
     }
 
-    pub async fn load(name: &str) -> anyhow::Result<Option<Vec<u8>>> {
+    /// It never asks for anything here.
+    pub async fn load(name: &str, _asks: impl Future<Output = ()>) -> anyhow::Result<Option<Vec<u8>>> {
         let mut c = null_mut();
         // SAFETY: a name that ends, and a place for the answer, which is
         // copied and given back.
@@ -904,7 +905,7 @@ pub mod store {
         if ok == 0 {
             return Err(io::Error::last_os_error().into());
         }
-        anyhow::ensure!(load(name).await?.as_deref() == Some(secret), "the password store didn't keep it");
+        anyhow::ensure!(load(name, async {}).await?.as_deref() == Some(secret), "the password store didn't keep it");
         Ok(())
     }
 
@@ -945,15 +946,15 @@ mod tests {
     #[tokio::test]
     async fn secrets_are_kept_and_forgotten() {
         let name = mark();
-        assert_eq!(store::load(&name).await.unwrap(), None);
+        assert_eq!(store::load(&name, async {}).await.unwrap(), None);
         store::remove(&name).await.unwrap();
         for s in [&b"{\"a\":\"\xc3\xa9\"}"[..], &[7; 2560]] {
             store::save(&name, s).await.unwrap();
-            assert_eq!(store::load(&name).await.unwrap().as_deref(), Some(s));
+            assert_eq!(store::load(&name, async {}).await.unwrap().as_deref(), Some(s));
         }
         assert!(store::save(&name, &[7; 2561]).await.is_err());
         store::remove(&name).await.unwrap();
-        assert_eq!(store::load(&name).await.unwrap(), None);
+        assert_eq!(store::load(&name, async {}).await.unwrap(), None);
     }
 
     #[test]

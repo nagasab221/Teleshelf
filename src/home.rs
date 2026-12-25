@@ -266,15 +266,16 @@ impl Home {
     }
 
     /// `Ok(None)`: there are none. An error: they can't be reached, which
-    /// isn't the same.
-    pub async fn secrets(&self) -> anyhow::Result<Option<Kept>> {
+    /// isn't the same. `asks` goes first when the password store has to ask
+    /// for its password.
+    pub async fn secrets(&self, asks: impl Future<Output = ()>) -> anyhow::Result<Option<Kept>> {
         if let Ok(b) = std::fs::read(self.secrets_file()) {
             return Ok(Some(serde_json::from_slice(&b).context("secrets.json is damaged")?));
         }
         if self.in_file() {
             return Ok(None);
         }
-        let text = store::load(&self.name()).await?;
+        let text = store::load(&self.name(), asks).await?;
         Ok(match text {
             Some(t) => Some(serde_json::from_slice(&t).context("the entry in the password store is damaged")?),
             None => None,

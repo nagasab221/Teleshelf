@@ -277,20 +277,54 @@ pub fn set_wallpaper(picture: &Path) -> Result<(), &'static str> {
 
 /// The system's password store (KWallet, GNOME Keyring and others).
 pub mod store {
-    use secret_service::{EncryptionType, SecretService};
+    use super::super::Shut;
+    use secret_service::{EncryptionType, Error, SecretService};
     use std::collections::HashMap;
+    use std::time::{Duration, Instant};
+    use zbus::fdo::DBusProxy;
+
+    const NAME: &str = "org.freedesktop.secrets";
+    /// What to start for it. KDE's store has that name only once it runs, and
+    /// can't be started by it.
+    const START: [&str; 2] = [NAME, "org.kde.secretservicecompat"];
+    /// How long the store may take to be there after the login.
+    const PATIENCE: Duration = Duration::from_secs(15);
 
     fn about(name: &str) -> HashMap<&str, &str> {
         HashMap::from([("application", "teleshelf"), ("shelf", name)])
     }
 
-    pub async fn load(name: &str) -> anyhow::Result<Option<Vec<u8>>> {
-        let ss = SecretService::connect(EncryptionType::Dh).await?;
+    /// Connects to the store. It's started if it isn't running, and waited for
+    /// that long: at login, Teleshelf can be there before it.
+    async fn connect(patience: Duration) -> anyhow::Result<SecretService<'static>> {
+        let conn = zbus::Connection::session().await.map_err(|_| Shut::Missing)?;
+        let bus = DBusProxy::new(&conn).await?;
+        let since = Instant::now();
+        while !bus.name_has_owner(NAME.try_into()?).await? {
+            for n in START {
+                let _ = bus.start_service_by_name(n.try_into()?, 0).await;
+            }
+            if bus.name_has_owner(NAME.try_into()?).await? {
+                break;
+            }
+            anyhow::ensure!(since.elapsed() < patience, Shut::Missing);
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        Ok(SecretService::connect_with_existing(EncryptionType::Dh, conn).await?)
+    }
+
+    /// `asks` goes first when the store has to ask for its password.
+    pub async fn load(name: &str, asks: impl Future<Output = ()>) -> anyhow::Result<Option<Vec<u8>>> {
+        let ss = connect(PATIENCE).await?;
         let found = ss.search_items(about(name)).await?;
         let item = match (found.unlocked.first(), found.locked.first()) {
             (Some(i), _) => i,
             (None, Some(i)) => {
-                i.unlock().await?;
+                asks.await;
+                match i.unlock().await {
+                    Err(Error::Prompt | Error::PromptDisconnected) => anyhow::bail!(Shut::Locked),
+                    r => r?,
+                }
                 i
             }
             _ => return Ok(None),
@@ -299,19 +333,19 @@ pub mod store {
     }
 
     pub async fn save(name: &str, secret: &[u8]) -> anyhow::Result<()> {
-        let ss = SecretService::connect(EncryptionType::Dh).await?;
+        let ss = connect(Duration::from_secs(2)).await?;
         let c = ss.get_default_collection().await?;
         if c.is_locked().await? {
             c.unlock().await?;
         }
         c.create_item("Teleshelf", about(name), secret, true, "application/json").await?;
         // Trust, but check: some stores say yes and keep nothing.
-        anyhow::ensure!(load(name).await?.as_deref() == Some(secret), "the password store didn't keep it");
+        anyhow::ensure!(load(name, async {}).await?.as_deref() == Some(secret), "the password store didn't keep it");
         Ok(())
     }
 
     pub async fn remove(name: &str) -> anyhow::Result<()> {
-        let ss = SecretService::connect(EncryptionType::Dh).await?;
+        let ss = connect(Duration::from_secs(2)).await?;
         for i in ss.search_items(about(name)).await?.unlocked {
             i.delete().await?;
         }

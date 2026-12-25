@@ -48,6 +48,7 @@ fuser = "0.23"
 ksni = "0.3"
 wl-clipboard-rs = "0.9.5"
 secret-service = { version = "6", default-features = false, features = ["rt-default", "crypto-rust"] }
+zbus = { version = "6", default-features = false }
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 raw-window-handle = "0.6"

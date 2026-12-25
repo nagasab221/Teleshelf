@@ -131,15 +131,15 @@ mod tests {
         home.write_secrets(&s).unwrap();
         let text = std::fs::read_to_string(d.path().join("secrets.json")).unwrap();
         assert!(text.contains("by_code") && !text.contains("bot_token"), "{text}");
-        let Some(Kept::Locked(k)) = rt.block_on(home.secrets()).unwrap() else { panic!("it's locked") };
+        let Some(Kept::Locked(k)) = rt.block_on(home.secrets(async {})).unwrap() else { panic!("it's locked") };
         // A change to an open shelf keeps the passcode.
         let mut o = k.open("open sesame").unwrap();
         o.bot_token = "2:y".into();
         home.write_secrets(&o).unwrap();
-        let Some(Kept::Locked(k)) = rt.block_on(home.secrets()).unwrap() else { panic!("still locked") };
+        let Some(Kept::Locked(k)) = rt.block_on(home.secrets(async {})).unwrap() else { panic!("still locked") };
         assert_eq!(k.open("open sesame").unwrap().bot_token, "2:y");
         // And without it, they're open again.
         home.write_secrets(&k.open_by_key(&s.recovery()).unwrap()).unwrap();
-        assert!(matches!(rt.block_on(home.secrets()).unwrap(), Some(Kept::Open(s)) if s.bot_token == "2:y"));
+        assert!(matches!(rt.block_on(home.secrets(async {})).unwrap(), Some(Kept::Open(s)) if s.bot_token == "2:y"));
     }
 }
