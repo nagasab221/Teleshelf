@@ -237,7 +237,7 @@ pub fn daily(f: &mut Flow) {
         f.point(Ic::Drop, COLOURS[2], "Adding files", "Drop files or whole folders on the window. Folders show up on the left like chats. Files dropped outside a folder land in **Quick drop**.");
     }
     if f.folder {
-        f.point(Ic::Home, COLOURS[0], "The folder on your computer", &format!("**{}** is the same shelf. Open, save and edit files there with any program, and the changes go up by themselves.", if cfg!(windows) { "The folder Teleshelf" } else { "~/Teleshelf" }));
+        f.point(Ic::Home, COLOURS[0], "The folder on your computer", &format!("**{}** is the same shelf. Open, save and edit files there with any program, and the changes go up by themselves. A file that's only in the cloud comes here first when a program opens it, and until then the program may stand still{}", if cfg!(windows) { "The folder Teleshelf" } else { "~/Teleshelf" }, if cfg!(windows) { ". A small window shows how far it is." } else { "." }));
     }
     f.point(Ic::Eye, COLOURS[4], "Opening and choosing", "A click opens. To choose something instead, point at it and click the small **box**. Then every click chooses, until you press **Esc**. Under Photos and Videos, the box beside a month takes all of it. **Ctrl** and **Shift** work too.");
     f.point(Ic::Plane, COLOURS[0], "Files that are in Telegram already", "Forward them from any chat to the channel of your shelf. They show up here, and you choose a folder for them; nothing is uploaded again. You can delete them in the old chat, but not in the channel. An open **lock** beside a file means that it isn't encrypted, as it was sent by Telegram itself. **Encrypt** in its menu fetches it and sends it again, encrypted.");

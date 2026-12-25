@@ -6,6 +6,8 @@ mod fuse;
 pub use fuse::*;
 
 #[cfg(windows)]
+mod waits;
+#[cfg(windows)]
 mod winfsp;
 #[cfg(windows)]
 pub use winfsp::*;

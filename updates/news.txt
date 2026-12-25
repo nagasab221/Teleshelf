@@ -1,5 +1,6 @@
 0.6.0
 - Teleshelf now runs on Windows too, with the same shelf. Log in there with your account or your recovery key.
+- On Windows, a small window shows how far a file is when another program waits for it, for example after you drag it from the folder into a chat. You can stop it there.
 - Your own picture is there right after the start, and previews load with fewer pauses.
 - Fixed: adding a synced folder right after the start could freeze Teleshelf.
 - Fixed: a file that was changed and then deleted before it went up stayed in the list of what's waiting.

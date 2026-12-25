@@ -13,7 +13,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use super::waits::Waits;
 use winfsp_wrs::*;
+
+unsafe extern "C" {
+    /// Which program it is that opens something. Known only just then.
+    fn FspFileSystemOperationProcessIdF() -> u32;
+}
 
 /// How long a program waits for a piece before it gets an error.
 const PATIENCE: Duration = Duration::from_secs(90);
@@ -51,6 +57,7 @@ pub struct Mount {
     shut: Arc<AtomicBool>,
     used: Arc<AtomicU64>,
     over: Arc<AtomicBool>,
+    waits: Arc<Waits>,
 }
 
 impl Mount {
@@ -76,7 +83,8 @@ impl Mount {
         let shut = Arc::new(AtomicBool::new(false));
         let used = Arc::new(AtomicU64::new(0));
         let sd = SecurityDescriptor::from_wstr(&U16CString::from_str_truncate(os::only_me()?)).map_err(io::Error::other)?;
-        let inner = Arc::new(Inner { e: engine, shut: shut.clone(), used: used.clone(), rt: tokio::runtime::Handle::current(), open: Default::default(), next: AtomicU64::new(1), listed: Default::default(), sd, began: now(), lost: AtomicBool::new(false) });
+        let waits = Waits::new(&engine, tokio::runtime::Handle::current());
+        let inner = Arc::new(Inner { waits: waits.clone(), e: engine, shut: shut.clone(), used: used.clone(), rt: tokio::runtime::Handle::current(), open: Default::default(), next: AtomicU64::new(1), listed: Default::default(), sd, began: now(), lost: AtomicBool::new(false) });
         let mut p = Params::default();
         let v = &mut p.volume_params;
         v.set_sector_size(4096).set_sectors_per_allocation_unit(1).set_max_component_length(255);
@@ -94,7 +102,7 @@ impl Mount {
         SHOWN.lock().push(at.into());
         let over = Arc::new(AtomicBool::new(false));
         inner.watch(at.into(), over.clone());
-        Ok((Mount { fs: Some(fs), at: at.into(), shut, used, over }, aside))
+        Ok((Mount { fs: Some(fs), at: at.into(), shut, used, over, waits }, aside))
     }
 
     /// Nothing stays behind that would have to be taken away.
@@ -134,6 +142,7 @@ impl Mount {
 impl Drop for Mount {
     fn drop(&mut self) {
         self.over.store(true, Relaxed);
+        self.waits.close();
         if let Some(fs) = self.fs.take() {
             // Waits for programs that are reading.
             fs.stop();
@@ -179,6 +188,8 @@ fn trouble(e: io::Error) -> NTSTATUS {
 /// What a program has open.
 struct Handle {
     no: u64,
+    /// The number of the program.
+    who: u32,
     /// Changes if the file takes another one's place.
     id: Mutex<Id>,
     dir: bool,
@@ -227,6 +238,7 @@ impl FileContextKind for Open {
 
 struct Inner {
     e: Arc<Engine>,
+    waits: Arc<Waits>,
     shut: Arc<AtomicBool>,
     used: Arc<AtomicU64>,
     rt: tokio::runtime::Handle,
@@ -313,7 +325,9 @@ impl Inner {
             self.used.store(now() as u64, Relaxed);
         }
         let no = self.next.fetch_add(1, Relaxed);
-        let h = Arc::new(Handle { no, id: Mutex::new(id), dir, work: Mutex::new(work), last: AtomicU64::new(0), run: AtomicU64::new(0), list: Default::default() });
+        // SAFETY: only asks; this is called while something is opened.
+        let who = unsafe { FspFileSystemOperationProcessIdF() };
+        let h = Arc::new(Handle { no, who, id: Mutex::new(id), dir, work: Mutex::new(work), last: AtomicU64::new(0), run: AtomicU64::new(0), list: Default::default() });
         self.open.lock().insert(no, Arc::downgrade(&h));
         h
     }
@@ -548,8 +562,28 @@ impl FileSystemInterface for Fs {
         while n < to.len() && (n == 0 || began.elapsed() < ENOUGH) {
             let some = (to.len() - n).min(4 * BLOCK_PLAIN);
             let wait = s.patience();
-            // Whoever asked for the same before may be more patient.
-            let r = s.rt.block_on(async { tokio::time::timeout(wait + Duration::from_secs(1), s.e.read(id, offset + n as u64, some, wait)).await }).unwrap_or(Err(ReadError::Offline));
+            let at = offset + n as u64;
+            let waiting = (!s.e.holds(id, at, some)).then(|| s.waits.begin(h.who, id));
+            let r = s.rt.block_on(async {
+                let stopped = async {
+                    match &waiting {
+                        Some(w) => w.stopped().await,
+                        None => std::future::pending().await,
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    _ = stopped => None,
+                    // Whoever asked for the same before may be more patient.
+                    r = tokio::time::timeout(wait + Duration::from_secs(1), s.e.read(id, at, some, wait)) => Some(r.unwrap_or(Err(ReadError::Offline))),
+                }
+            });
+            let Some(r) = r else {
+                if n == 0 {
+                    return Err(STATUS_CANCELLED);
+                }
+                break;
+            };
             match r {
                 Ok(b) if b.is_empty() => break,
                 Ok(b) => {
@@ -934,6 +968,43 @@ mod tests {
                 }
             });
             assert_eq!(names(&s.at).len(), 12);
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_program_that_waits_can_be_let_go() {
+        with(|s, m| {
+            let (at, e) = (&s.at, &s.e);
+            fs::write(at.join("a"), noise(6_000_000)).unwrap();
+            until("uploads", || e.transfers().is_empty() && e.look(|ix| ix.find("a").and_then(|i| ix.get(i)).is_some_and(|i| i.is_up())));
+            let id = e.look(|ix| ix.find("a")).unwrap();
+            let me = std::process::id();
+            // What's here already is no wait.
+            assert_eq!(fs::read(at.join("a")).unwrap().len(), 6_000_000);
+            assert!(m.waits.of(me).is_none());
+            // Quick ones aren't worth a word.
+            e.free_space(&[id]);
+            assert_eq!(fs::read(at.join("a")).unwrap().len(), 6_000_000);
+            assert!(m.waits.of(me).is_none_or(|w| !w.is_shown()));
+            until("the end of it", || m.waits.of(me).is_none());
+
+            // Twenty seconds' worth.
+            e.free_space(&[id]);
+            s.fake.speed.store(300_000, Relaxed);
+            let p = at.join("a");
+            let t = std::thread::spawn(move || (fs::read(p), Instant::now()));
+            until("being shown", || m.waits.of(me).is_some_and(|w| w.is_shown()));
+            assert!(!t.is_finished());
+            let began = Instant::now();
+            m.waits.of(me).unwrap().stop();
+            let (r, at_last) = t.join().unwrap();
+            assert!(r.is_err() && at_last - began < Duration::from_secs(2), "{r:?}");
+            // It isn't fooled by trying again at once, but later it may.
+            assert!(fs::read(at.join("a")).is_err());
+            s.fake.speed.store(0, Relaxed);
+            until("being forgotten", || m.waits.of(me).is_none());
+            assert_eq!(fs::read(at.join("a")).unwrap().len(), 6_000_000);
         })
         .await;
     }

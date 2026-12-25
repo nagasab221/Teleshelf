@@ -574,6 +574,181 @@ pub fn say(words: &str, ask: bool) -> bool {
     unsafe { MessageBoxW(null_mut(), wide(words).as_ptr(), wide("Teleshelf").as_ptr(), MB_SETFOREGROUND | if ask { MB_OKCANCEL | MB_ICONQUESTION } else { MB_OK | MB_ICONINFORMATION }) == IDOK }
 }
 
+/// What a small window says while something goes on.
+#[derive(Clone, PartialEq)]
+pub struct Note {
+    pub head: String,
+    pub body: String,
+    /// How far it is, from 0 to 1.
+    pub part: f32,
+}
+
+/// Shows how something goes on, above the other windows but without taking the
+/// keyboard, until `look` has nothing to say any more. Comes back then, or
+/// when it's put away; true if `stop` was pressed.
+pub fn progress(stop: &str, look: impl Fn() -> Option<Note>) -> bool {
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::Controls::*;
+    const STOP: i32 = 100;
+    const HIDE: i32 = 101;
+
+    struct Shown<'a> {
+        look: &'a dyn Fn() -> Option<Note>,
+        last: Note,
+        /// The window that's being used.
+        front: HWND,
+    }
+
+    /// In the corner where Windows says such things too, on the screen that's
+    /// being used.
+    unsafe fn place(h: HWND, of: HWND) {
+        // SAFETY: plain calls with room for what they give.
+        unsafe {
+            let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..std::mem::zeroed() };
+            let mut r = std::mem::zeroed::<RECT>();
+            if GetMonitorInfoW(MonitorFromWindow(of, MONITOR_DEFAULTTOPRIMARY), &mut m) != 0 && GetWindowRect(h, &mut r) != 0 {
+                let (x, y) = (m.rcWork.right - (r.right - r.left) - 16, m.rcWork.bottom - (r.bottom - r.top) - 16);
+                SetWindowPos(h, HWND_TOPMOST, x.max(m.rcWork.left), y.max(m.rcWork.top), 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+    }
+
+    unsafe extern "system" fn told(h: HWND, what: u32, _: WPARAM, _: LPARAM, s: isize) -> i32 {
+        // SAFETY: it's what was handed over below, and only used on this
+        // thread; the texts live until the calls are over.
+        unsafe {
+            let s = &mut *(s as *mut Shown);
+            match what as i32 {
+                // Whatever is typed is meant for somebody else.
+                TDN_DIALOG_CONSTRUCTED => {
+                    SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) | WS_EX_NOACTIVATE as isize);
+                }
+                TDN_CREATED => {
+                    SendMessageW(h, TDM_SET_PROGRESS_BAR_RANGE as u32, 0, 1000 << 16);
+                    SendMessageW(h, TDM_SET_PROGRESS_BAR_POS as u32, (s.last.part * 1000.0) as usize, 0);
+                    place(h, s.front);
+                    if GetForegroundWindow() == h && !s.front.is_null() {
+                        SetForegroundWindow(s.front);
+                    }
+                }
+                TDN_TIMER => {
+                    let Some(n) = (s.look)() else {
+                        SendMessageW(h, TDM_CLICK_BUTTON as u32, IDCANCEL as usize, 0);
+                        return 0;
+                    };
+                    if n.head != s.last.head {
+                        SendMessageW(h, TDM_SET_ELEMENT_TEXT as u32, TDE_MAIN_INSTRUCTION as usize, wide(&n.head).as_ptr() as isize);
+                        place(h, h);
+                    }
+                    if n.body != s.last.body {
+                        SendMessageW(h, TDM_UPDATE_ELEMENT_TEXT as u32, TDE_CONTENT as usize, wide(&n.body).as_ptr() as isize);
+                    }
+                    SendMessageW(h, TDM_SET_PROGRESS_BAR_POS as u32, (n.part * 1000.0) as usize, 0);
+                    s.last = n;
+                }
+                _ => {}
+            }
+            0
+        }
+    }
+
+    let Some(first) = look() else { return false };
+    let (title, head, body, stop, hide) = (wide("Teleshelf"), wide(&first.head), wide(&first.body), wide(stop), wide("Hide"));
+    let buttons = [TASKDIALOG_BUTTON { nButtonID: STOP, pszButtonText: stop.as_ptr() }, TASKDIALOG_BUTTON { nButtonID: HIDE, pszButtonText: hide.as_ptr() }];
+    // SAFETY: only asks.
+    let mut s = Shown { look: &look, last: first, front: unsafe { GetForegroundWindow() } };
+    let mut pressed = 0;
+    // SAFETY: Windows has had this for long, but only gives it to programs that
+    // say so in their manifest, so it's looked for. All it's handed lives
+    // until it comes back.
+    unsafe {
+        type Dialog = unsafe extern "system" fn(*const TASKDIALOGCONFIG, *mut i32, *mut i32, *mut i32) -> i32;
+        let Ok(l) = libloading::Library::new("comctl32.dll") else { return false };
+        let Ok(dialog) = l.get::<Dialog>(b"TaskDialogIndirect\0") else { return false };
+        let c = TASKDIALOGCONFIG {
+            cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
+            hInstance: GetModuleHandleW(null()),
+            dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_CALLBACK_TIMER | TDF_SHOW_PROGRESS_BAR | TDF_NO_SET_FOREGROUND | TDF_CAN_BE_MINIMIZED,
+            pszWindowTitle: title.as_ptr(),
+            // The program's own icon.
+            Anonymous1: TASKDIALOGCONFIG_0 { pszMainIcon: 1 as *const u16 },
+            pszMainInstruction: head.as_ptr(),
+            pszContent: body.as_ptr(),
+            cButtons: 2,
+            pButtons: buttons.as_ptr(),
+            nDefaultButton: HIDE,
+            pfCallback: Some(told),
+            lpCallbackData: &raw mut s as isize,
+            ..Default::default()
+        };
+        dialog(&c, &mut pressed, null_mut(), null_mut());
+    }
+    pressed == STOP
+}
+
+/// What a running program calls itself, if somebody may be waiting for it:
+/// not for services, and not for those that show how far they are themselves
+/// or only look at files in passing.
+pub fn program(pid: u32) -> Option<String> {
+    use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    const NOT: [&str; 14] = ["explorer", "dllhost", "prevhost", "searchprotocolhost", "searchfilterhost", "searchindexer", "msmpeng", "cmd", "powershell", "pwsh", "robocopy", "xcopy", "bash", "conhost"];
+    if pid == std::process::id() && !cfg!(test) {
+        return None;
+    }
+    let mut b = [0u16; 1024];
+    let mut n = b.len() as u32;
+    // SAFETY: plain calls with room for what they give; the handle is closed.
+    unsafe {
+        let (mut its, mut ours) = (0, 0);
+        if ProcessIdToSessionId(pid, &mut its) == 0 || ProcessIdToSessionId(std::process::id(), &mut ours) == 0 || its != ours {
+            return None;
+        }
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, b.as_mut_ptr(), &mut n);
+        CloseHandle(h);
+        if ok == 0 {
+            return None;
+        }
+    }
+    let exe = PathBuf::from(OsString::from_wide(&b[..n as usize]));
+    let stem = exe.file_stem()?.to_string_lossy().into_owned();
+    if NOT.contains(&stem.to_lowercase().as_str()) {
+        return None;
+    }
+    Some(described(&exe).unwrap_or(stem))
+}
+
+/// The name a program carries in itself, such as "Telegram Desktop".
+fn described(exe: &Path) -> Option<String> {
+    let p = wide_path(exe);
+    // SAFETY: the pieces found lie in `b`, and are as long as it says.
+    unsafe {
+        let n = GetFileVersionInfoSizeW(p.as_ptr(), null_mut());
+        // In whole words, as numbers are read from it.
+        let mut b = vec![0u32; (n as usize).div_ceil(4)];
+        if n == 0 || GetFileVersionInfoW(p.as_ptr(), 0, n, b.as_mut_ptr().cast()) == 0 {
+            return None;
+        }
+        let find = |what: &str| {
+            let (mut at, mut len) = (null_mut::<c_void>(), 0u32);
+            (VerQueryValueW(b.as_ptr().cast(), wide(what).as_ptr(), &mut at, &mut len) != 0 && len > 0 && !at.is_null()).then_some((at, len))
+        };
+        let (l, bytes) = find("\\VarFileInfo\\Translation")?;
+        if bytes < 4 {
+            return None;
+        }
+        let l = std::slice::from_raw_parts(l.cast::<u16>(), 2);
+        let (s, len) = find(&format!("\\StringFileInfo\\{:04x}{:04x}\\FileDescription", l[0], l[1]))?;
+        let s = String::from_utf16_lossy(std::slice::from_raw_parts(s.cast::<u16>(), len as usize));
+        let s = s.trim_end_matches('\0').trim();
+        (!s.is_empty() && s.chars().count() <= 40).then(|| s.into())
+    }
+}
+
 fn shortcut() -> PathBuf {
     known("APPDATA", "AppData\\Roaming").join("Microsoft\\Windows\\Start Menu\\Programs\\Teleshelf.lnk")
 }

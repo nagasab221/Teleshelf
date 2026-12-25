@@ -284,6 +284,16 @@ impl Engine {
         }
     }
 
+    /// Whether this part of a file can be read without the channel.
+    pub fn holds(&self, id: Id, at: u64, len: usize) -> bool {
+        if self.works.lock().contains_key(&id) || self.st.lock().here.get(&id).is_some_and(|h| h.pending.is_some()) {
+            return true;
+        }
+        let Some(c) = self.content(id) else { return true };
+        let len = c.size.saturating_sub(at).min(len as u64);
+        len == 0 || self.is_near(c.sid) || self.cache.peek(c.sid, c.size).is_some_and(|b| (at / BLOCK_PLAIN as u64..=(at + len - 1) / BLOCK_PLAIN as u64).all(|n| b.has(n)))
+    }
+
     /// Whether all of a file can be read without the channel.
     pub fn is_here(&self, id: Id) -> bool {
         self.works.lock().contains_key(&id) || self.marks(&[id])[0].here || self.size(id) == 0
