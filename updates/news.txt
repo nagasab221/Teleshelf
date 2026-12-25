@@ -1,3 +1,9 @@
+0.6.0
+- Teleshelf now runs on Windows too, with the same shelf. Log in there with your account or your recovery key.
+- Your own picture is there right after the start, and previews load with fewer pauses.
+- Fixed: adding a synced folder right after the start could freeze Teleshelf.
+- Fixed: a file that was changed and then deleted before it went up stayed in the list of what's waiting.
+
 0.5.0
 - Add files that are already in Telegram. Forward them from any chat to your shelf's channel, then choose a folder for them here. Nothing is uploaded again.
 - Those files aren't encrypted and have a small open lock beside them. Encrypt, in the right-click menu, sends them again encrypted.
