@@ -1,5 +1,6 @@
 //! Files dropped on the window, on Wayland. winit doesn't do that, so it's
-//! done here, on winit's own connection, with an event queue of our own.
+//! done here, on winit's own connection, with an event queue of our own. What
+//! it takes to get the window in front is found here too.
 
 use eframe::egui;
 use std::io::Read;
@@ -11,12 +12,15 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use super::front::{Front, Held};
+
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use wayland_client::backend::{Backend, ObjectId};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_data_device_manager::DndAction;
-use wayland_client::protocol::{wl_callback, wl_data_device, wl_data_device_manager, wl_data_offer, wl_registry, wl_seat, wl_surface};
+use wayland_client::protocol::{wl_callback, wl_data_device, wl_data_device_manager, wl_data_offer, wl_keyboard, wl_registry, wl_seat, wl_surface};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child};
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 
 const URI_MIME: &str = "text/uri-list";
 
@@ -31,7 +35,7 @@ pub struct Dnd {
 
 impl Dnd {
     /// `None` where the window library does it itself (X11).
-    pub fn connect(frame: &eframe::Frame, ctx: &egui::Context) -> Option<Dnd> {
+    pub fn connect(frame: &eframe::Frame, ctx: &egui::Context, front: &Front) -> Option<Dnd> {
         let RawDisplayHandle::Wayland(display) = frame.display_handle().ok()?.as_raw() else { return None };
         let RawWindowHandle::Wayland(window) = frame.window_handle().ok()?.as_raw() else { return None };
         // SAFETY: winit's display outlives the window, and so this connection.
@@ -44,9 +48,13 @@ impl Dnd {
         let device = manager.get_data_device(&seat, &qh, ());
         // SAFETY: the window's surface lives as long as the window.
         let ours = unsafe { ObjectId::from_ptr(wl_surface::WlSurface::interface(), window.surface.as_ptr().cast()) }.ok()?;
+        let focused = Arc::new(AtomicBool::new(ctx.input(|i| i.focused)));
+        if let Ok(surface) = wl_surface::WlSurface::from_id(&conn, ours.clone()) {
+            front.set(Some(Held::Wayland { conn: conn.clone(), surface, activation: globals.bind(&qh, 1..=1, ()).ok(), focused: focused.clone() }));
+        }
         let (tx, events) = mpsc::channel();
         let over = Arc::new(AtomicBool::new(false));
-        let mut state = State { conn: conn.clone(), ctx: ctx.clone(), tx, ours, offer: None, good: false, stop: false, over: over.clone() };
+        let mut state = State { conn: conn.clone(), ctx: ctx.clone(), tx, ours, offer: None, good: false, stop: false, over: over.clone(), keyboard: None, focused };
         queue.roundtrip(&mut state).ok()?;
         let thread = std::thread::Builder::new().name("wayland-drop".into()).spawn(move || while queue.blocking_dispatch(&mut state).is_ok() && !state.stop && !state.offer.as_ref().is_some_and(|o| !o.is_alive()) {}).ok();
         Some(Dnd { events, over, device, conn, qh, thread })
@@ -104,9 +112,17 @@ struct State {
     good: bool,
     stop: bool,
     over: Arc<AtomicBool>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    /// What's typed goes to the window.
+    focused: Arc<AtomicBool>,
 }
 
 impl State {
+    fn let_go_of_keyboard(&mut self) {
+        if let Some(k) = self.keyboard.take().filter(|k| k.version() >= 3) {
+            k.release();
+        }
+    }
     fn set_over(&self, on: bool) {
         self.over.store(on, SeqCst);
         self.ctx.request_repaint();
@@ -119,9 +135,32 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
 impl Dispatch<wl_callback::WlCallback, ()> for State {
     fn event(s: &mut Self, _: &wl_callback::WlCallback, _: wl_callback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         s.stop = true;
+        s.let_go_of_keyboard();
+        let _ = s.conn.flush();
     }
 }
-delegate_noop!(State: ignore wl_seat::WlSeat);
+impl Dispatch<wl_seat::WlSeat, ()> for State {
+    fn event(s: &mut Self, seat: &wl_seat::WlSeat, event: wl_seat::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
+        // Asking for one that isn't there would end the app.
+        if let wl_seat::Event::Capabilities { capabilities: WEnum::Value(c) } = event {
+            if !c.contains(wl_seat::Capability::Keyboard) {
+                s.let_go_of_keyboard();
+            } else if s.keyboard.is_none() {
+                s.keyboard = Some(seat.get_keyboard(qh, ()));
+            }
+        }
+    }
+}
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
+    fn event(s: &mut Self, _: &wl_keyboard::WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            wl_keyboard::Event::Enter { surface, .. } => s.focused.store(surface.id() == s.ours, SeqCst),
+            wl_keyboard::Event::Leave { .. } => s.focused.store(false, SeqCst),
+            _ => {}
+        }
+    }
+}
+delegate_noop!(State: ignore XdgActivationV1);
 delegate_noop!(State: ignore wl_data_device_manager::WlDataDeviceManager);
 
 impl Dispatch<wl_data_offer::WlDataOffer, OfferData> for State {

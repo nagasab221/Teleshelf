@@ -39,6 +39,7 @@ ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "process"] }
 zeroize = { version = "1", features = ["derive"] }
 zstd = "0.13"
+raw-window-handle = "0.6"
 libloading = "0.9.1"
 trash = "5.4"
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
@@ -51,7 +52,8 @@ secret-service = { version = "6", default-features = false, features = ["rt-defa
 zbus = { version = "6", default-features = false }
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }
-raw-window-handle = "0.6"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+x11rb = "0.13"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -77,6 +79,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
     "Win32_System_Time",
+    "Win32_UI_Accessibility",
     "Win32_UI_Controls",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",

@@ -88,6 +88,21 @@ mod icon {
         look: Look,
     }
 
+    /// The panel's leave to come in front, for the click that's just been. It
+    /// may be a moment behind the click, and not every panel gives one.
+    fn token() -> Option<String> {
+        tokio::task::block_in_place(|| {
+            let began = Instant::now();
+            loop {
+                let t = ksni::current_xdg_activation_token().filter(|t| !t.is_empty());
+                if t.is_some() || began.elapsed() > Duration::from_millis(30) {
+                    return t;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        })
+    }
+
     impl ksni::Tray for Shown {
         fn id(&self) -> String {
             "teleshelf".into()
@@ -109,11 +124,11 @@ mod icon {
             ksni::ToolTip { title: "Teleshelf".into(), description: self.look.line.clone(), ..Default::default() }
         }
         fn activate(&mut self, _: i32, _: i32) {
-            self.post.send(Msg::Wish(Wish::Show));
+            self.post.clicked(token);
         }
         fn menu(&self) -> Vec<MenuItem<Self>> {
             let mut all = vec![
-                StandardItem { label: "Open Teleshelf".into(), activate: Box::new(|t: &mut Self| t.post.send(Msg::Wish(Wish::Show))), ..Default::default() }.into(),
+                StandardItem { label: "Open Teleshelf".into(), activate: Box::new(|t: &mut Self| t.post.bring(token())), ..Default::default() }.into(),
                 StandardItem { label: if self.look.line.is_empty() { "Nothing to do".into() } else { self.look.line.clone() }, enabled: false, ..Default::default() }.into(),
                 MenuItem::Separator,
                 StandardItem { label: "Quit".into(), activate: Box::new(|t: &mut Self| t.post.send(Msg::Wish(Wish::Quit))), ..Default::default() }.into(),
@@ -152,6 +167,7 @@ mod icon {
 #[cfg(windows)]
 mod icon {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     use std::sync::mpsc::{Receiver, Sender, channel};
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -205,16 +221,18 @@ mod icon {
         let _ = menu.append_items(&[&open, &line, &PredefinedMenuItem::separator(), &quit]);
         let p = post.clone();
         MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| match e.id.0.as_str() {
-            "open" => p.send(Msg::Wish(Wish::Show)),
+            "open" => p.bring(None),
             "lock" => p.send(Msg::Lock),
             "quit" => p.send(Msg::Wish(Wish::Quit)),
             _ => {}
         })));
         // The first one stays for good; it sends to the same place.
-        TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-            if matches!(e, TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. }) {
-                post.send(Msg::Wish(Wish::Show));
-            }
+        let twice = AtomicBool::new(false);
+        TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| match e {
+            // The second click of two belongs to the first, and doesn't undo it.
+            TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => twice.store(true, SeqCst),
+            TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } if !twice.swap(false, SeqCst) => post.clicked(|| None),
+            _ => {}
         }));
         let mut b = TrayIconBuilder::new().with_menu(Box::new(menu.clone())).with_menu_on_left_click(false).with_tooltip("Teleshelf");
         if let Some(i) = picture(&Look::default()) {
@@ -231,6 +249,7 @@ mod icon {
             let _ = ready.send(Some(GetCurrentThreadId()));
             m
         };
+        let _watch = crate::app::front::Watch::start();
         let mut locks = false;
         // SAFETY: as above.
         while unsafe { GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) } > 0 {

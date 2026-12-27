@@ -10,6 +10,7 @@ mod dnd;
 mod face;
 mod files;
 mod frame;
+mod front;
 mod guide;
 mod lock;
 mod music;
@@ -110,6 +111,7 @@ pub struct Opened {
 pub struct Post {
     tx: Sender<Msg>,
     window: Window,
+    front: front::Front,
 }
 
 impl Post {
@@ -117,6 +119,24 @@ impl Post {
         let _ = self.tx.send(m);
         if let Some(c) = self.window.lock().as_ref() {
             c.request_repaint();
+        }
+    }
+    /// The icon in the panel was clicked: the window comes in front, or gets
+    /// out of the way if it was there. `token` is the desktop's leave for that.
+    fn clicked(&self, token: impl FnOnce() -> Option<String>) {
+        let Some(c) = self.window.lock().clone() else { return self.send(Msg::Wish(Wish::Show)) };
+        if self.front.in_focus().unwrap_or_else(|| c.input(|i| i.focused && i.viewport().minimized != Some(true))) {
+            c.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Minimized(true));
+        } else {
+            self.bring(token());
+        }
+    }
+    /// The window is wanted in front, or at all.
+    fn bring(&self, token: Option<String>) {
+        if self.front.raise(token) {
+            self.wake();
+        } else {
+            self.send(Msg::Wish(Wish::Show));
         }
     }
     /// Something that's shown has moved on.
@@ -218,7 +238,7 @@ struct Toast {
 pub fn run(home: Home, rt: &tokio::runtime::Runtime, door: Door, wish: Wish, hidden: bool) -> Result<(), String> {
     let (tx, rx) = channel();
     let window: Window = Default::default();
-    let post = Post { tx, window: window.clone() };
+    let post = Post { tx, window: window.clone(), front: Default::default() };
     let p = post.clone();
     door.listen(move |w| p.send(Msg::Wish(w)));
     let set = home.settings();
@@ -330,10 +350,13 @@ impl eframe::App for Shell {
         std::thread::sleep(FRAME.saturating_sub(self.1.elapsed()));
         self.1 = Instant::now();
         let mut a = self.0.borrow_mut();
-        #[cfg(target_os = "linux")]
         if !a.dnd_tried {
             a.dnd_tried = true;
-            a.dnd = dnd::Dnd::connect(_frame, ui.ctx());
+            a.post.front.set(front::Held::of(_frame));
+            #[cfg(target_os = "linux")]
+            {
+                a.dnd = dnd::Dnd::connect(_frame, ui.ctx(), &a.post.front);
+            }
         }
         #[cfg(debug_assertions)]
         let began = Instant::now();
@@ -350,6 +373,7 @@ impl eframe::App for Shell {
             }
             a.gfx = None;
         }
+        self.0.borrow().post.front.set(None);
         #[cfg(target_os = "linux")]
         {
             self.0.borrow_mut().dnd = None;
