@@ -20,7 +20,7 @@ file="teleshelf-$v-$kind.tar.gz"
 if tar -xzOf "target/$file" | grep -aqF -e "$HOME" -e "$(git config user.email || echo none@none)"; then
     echo "There's something personal in the program. It stays here."; exit 1
 fi
-# Those for Windows are made there, with packaging/windows.ps1, and put beside
+# Those for Windows are made with packaging/windows.sh, or there with windows.ps1, and put beside
 # this one. Without them, Teleshelf on Windows stays at the version it has.
 win="teleshelf-$v-windows-x86_64.tar.gz"
 setup="teleshelf-$v-setup-windows-x86_64.exe"

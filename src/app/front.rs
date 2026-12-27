@@ -88,7 +88,7 @@ mod this {
 #[cfg(windows)]
 mod this {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use std::ptr::null_mut;
+    use std::ptr::{null, null_mut};
     use std::sync::atomic::{AtomicIsize, Ordering::SeqCst};
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
@@ -157,7 +157,7 @@ mod this {
             if GetWindowThreadProcessId(h, &mut its) == GetCurrentThreadId() {
                 return true;
             }
-            GetWindowThreadProcessId(GetShellWindow(), &mut shell);
+            GetWindowThreadProcessId(FindWindowW(windows_sys::w!("Shell_TrayWnd"), null()), &mut shell);
             if its == 0 || its != shell {
                 return false;
             }

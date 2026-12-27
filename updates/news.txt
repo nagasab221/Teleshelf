@@ -1,3 +1,6 @@
+0.6.1
+- Clicking the icon in the panel or taskbar brings Teleshelf to the front when it's behind other windows or minimized. Clicking it again minimizes it.
+
 0.6.0
 - Teleshelf now runs on Windows too, with the same shelf. Log in there with your account or your recovery key.
 - On Windows, a small window shows how far a file is when another program waits for it, for example after you drag it from the folder into a chat. You can stop it there.

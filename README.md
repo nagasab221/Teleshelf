@@ -75,7 +75,7 @@ You can also download it from [Releases](https://github.com/nagasab221/Teleshelf
 <details>
 <summary>Build it yourself</summary>
 
-You need [Rust](https://rustup.rs) and a C compiler. For Windows, see [packaging/windows.ps1](packaging/windows.ps1).
+You need [Rust](https://rustup.rs) and a C compiler. For Windows, see [packaging/windows.ps1](packaging/windows.ps1), or [packaging/windows.sh](packaging/windows.sh) to make it on Linux.
 
 ```sh
 git clone https://github.com/nagasab221/Teleshelf
